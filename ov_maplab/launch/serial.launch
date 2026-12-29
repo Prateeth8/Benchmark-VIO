@@ -20,6 +20,10 @@
     <arg name="bag"         default="/datasets/$(arg config)/$(arg dataset).bag" />
     <arg name="mapfolder"   default="/datasets/$(arg config)/maplab/$(arg dataset)/" />
 
+    <!-- Kosha front end: track file with DISK + LightGlue + MAGSAC++ tracks of this bag -->
+    <!-- (written by kosha/run_ovmaplab.py); empty = the KLT tracker of OpenVINS -->
+    <arg name="kosha_tracks" default="" />
+
     <!-- if we should viz the groundtruth -->
     <arg name="dolivetraj"  default="true" />
     <arg name="path_gt"     default="$(find ov_data)/$(arg config)/$(arg dataset).txt" />
@@ -32,6 +36,7 @@
         <param name="map_save_folder"  type="string"   value="$(arg mapfolder)" />
 
         <!-- bag parameters -->
+        <param name="kosha_tracks"             type="str"    value="$(arg kosha_tracks)" />
         <param name="path_bag"                 type="str"    value="$(arg bag)" />
         <param name="bag_start"                type="double" value="$(arg bag_start)" />
         <param name="bag_durr"                 type="int"    value="$(arg bag_durr)" />

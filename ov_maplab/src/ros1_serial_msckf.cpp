@@ -32,6 +32,7 @@
 #include "ros/ROS1Visualizer.h"
 #include "utils/dataset_reader.h"
 
+#include "kosha/ExternalTracks.h"
 #include "mapper/MapBuilder.h"
 
 using namespace ov_msckf;
@@ -69,7 +70,24 @@ int main(int argc, char **argv) {
   // params.num_opencv_threads = 0; // uncomment if you want repeatability
   // params.use_multi_threading_pubs = 0; // uncomment if you want repeatability
   params.use_multi_threading_subs = false;
-  sys = std::make_shared<VioManager>(params);
+  // Kosha front end: if a track file is given (DISK + LightGlue + MAGSAC++
+  // tracks of this bag, written by kosha/run_ovmaplab.py), the estimator
+  // takes its feature tracks from it instead of running the KLT tracker.
+  // The file times are the image header stamps of the bag in nanoseconds.
+  std::string path_kosha_tracks;
+  nh->param<std::string>("kosha_tracks", path_kosha_tracks, "");
+  if (!path_kosha_tracks.empty()) {
+    std::shared_ptr<ov_maplab_kosha::TrackFile> kosha_tracks;
+    try {
+      kosha_tracks = std::make_shared<ov_maplab_kosha::TrackFile>(path_kosha_tracks);
+    } catch (const std::exception &e) {
+      PRINT_ERROR(RED "[SERIAL]: %s\n" RESET, e.what());
+      std::exit(EXIT_FAILURE);
+    }
+    sys = std::make_shared<ov_maplab_kosha::VioManagerExternal>(params, kosha_tracks, 0);
+  } else {
+    sys = std::make_shared<VioManager>(params);
+  }
   viz = std::make_shared<ROS1Visualizer>(nh, sys);
   builder = std::make_shared<MapBuilder>(nh, sys, params);
 

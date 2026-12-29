@@ -4,3 +4,9 @@ Build
 *.*~
 .idea
 doxgen_generated
+# Kosha front end
+__pycache__/
+*.pyc
+setup.log
+.venv/
+kosha/bin/
