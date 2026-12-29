@@ -33,8 +33,10 @@ if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
 
 echo "==> system packages"
 export DEBIAN_FRONTEND=noninteractive
-$SUDO apt-get update
-$SUDO apt-get install -y --no-install-recommends \
+# wait for the package lock instead of failing when another setup holds it
+APT=(apt-get -o DPkg::Lock::Timeout=900)
+$SUDO "${APT[@]}" update
+$SUDO "${APT[@]}" install -y --no-install-recommends \
   ca-certificates git build-essential cmake pkg-config \
   python3 python3-dev python3-pip python3-venv \
   libeigen3-dev libboost-dev libsuitesparse-dev libceres-dev libopencv-dev
@@ -48,7 +50,7 @@ if [ ! -x "$VENV/bin/python" ]; then
     # a package named after the version
     PYVER="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
     rm -rf "$VENV"
-    $SUDO apt-get install -y --no-install-recommends "python${PYVER}-venv" || true
+    $SUDO "${APT[@]}" install -y --no-install-recommends "python${PYVER}-venv" || true
     if ! python3 -m venv ${VENV_ARGS[@]+"${VENV_ARGS[@]}"} "$VENV"; then
       rm -rf "$VENV"
       python3 -m pip install virtualenv
