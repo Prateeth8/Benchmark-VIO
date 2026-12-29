@@ -143,6 +143,13 @@ class ThreadedSlam : public ViInterface {
     rpg_ = rpg;
   }
 
+  /// \brief Use keypoints and track ids computed outside of OKVIS2 (Kosha learned front end)
+  ///        instead of BRISK. Call before the first frame is added.
+  /// \param externalTracks The tracks of the sequence.
+  void setExternalTracks(std::shared_ptr<const ExternalTracks> externalTracks) {
+    frontend_.setExternalTracks(externalTracks);
+  }
+
   /// \brief Set the map CSV file.
   /// \param mapCsvFileName File name.
   void setMapCsvFile(const std::string & mapCsvFileName) {

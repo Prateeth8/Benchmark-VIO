@@ -18,6 +18,7 @@ endif()
 set(LIB_NAME okvis_frontend)
 add_library(${LIB_NAME}
   include/DBoW2/FBrisk.hpp
+  include/okvis/ExternalTracks.hpp
   include/okvis/triangulation/stereo_triangulation.hpp
   include/opengv/absolute_pose/FrameNoncentralAbsoluteAdapter.hpp
   include/opengv/absolute_pose/LoopclosureNoncentralAbsoluteAdapter.hpp
@@ -25,6 +26,7 @@ add_library(${LIB_NAME}
   include/opengv/sac_problems/absolute_pose/FrameAbsolutePoseSacProblem.hpp
   include/opengv/sac_problems/relative_pose/FrameRelativePoseSacProblem.hpp
   include/opengv/sac_problems/relative_pose/FrameRotationOnlySacProblem.hpp
+  src/ExternalTracks.cpp
   src/FBrisk.cpp
   src/FrameNoncentralAbsoluteAdapter.cpp
   src/FrameRelativeAdapter.cpp

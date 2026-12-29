@@ -1,3 +1,14 @@
 # All directories starting with build in the repository root
 /build*
 /documentation
+
+# Kosha additions: sources fetched and files made by kosha/scripts/setup_pod.sh
+/external/brisk
+/external/DBoW2
+/external/ceres-solver
+/external/opengv
+/external/googletest
+/.venv/
+/setup.log
+__pycache__/
+*.pyc

@@ -108,6 +108,21 @@ if(BUILD_APPS)
   )
   install(TARGETS okvis_app_synchronous EXPORT okvisTargets RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+  # Benchmark-VIO: OKVIS2 without a display, optionally with the keypoints and track ids of
+  # the Kosha learned front end (see kosha/README.md).
+  add_executable(okvis_app_kosha okvis_apps/src/okvis_app_kosha.cpp)
+  target_link_libraries(okvis_app_kosha
+    ${OpenCV_LIBS}
+    Boost::filesystem
+    okvis::MultisensorProcessing
+  )
+  target_compile_options(okvis_app_kosha
+    PUBLIC
+      ${OKVIS_PUBLIC_CXX_FLAGS}
+    PRIVATE
+      ${OKVIS_PRIVATE_CXX_FLAGS}
+  )
+
   # DBoW2 test app
   add_executable(dbow2_test okvis_apps/src/dbow2_test.cpp)
   target_include_directories(dbow2_test

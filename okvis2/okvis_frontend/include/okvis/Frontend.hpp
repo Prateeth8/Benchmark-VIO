@@ -40,9 +40,11 @@
 #ifndef INCLUDE_OKVIS_FRONTEND_HPP_
 #define INCLUDE_OKVIS_FRONTEND_HPP_
 
+#include <memory>
 #include <mutex>
 
 #include <okvis/Component.hpp>
+#include <okvis/ExternalTracks.hpp>
 #include <okvis/ViFrontendInterface.hpp>
 #include <okvis/ViSlamBackend.hpp>
 #include <okvis/assert_macros.hpp>
@@ -251,6 +253,13 @@ class Frontend : public ViFrontendInterface {
     keyframeInsertionOverlapThreshold_ = threshold;
   }
 
+  /// @brief Use keypoints and track ids computed outside of OKVIS2 (Kosha learned front end)
+  ///        instead of BRISK detection and description. See okvis/ExternalTracks.hpp.
+  /// @param externalTracks The tracks of the sequence; nullptr switches back to BRISK.
+  void setExternalTracks(std::shared_ptr<const ExternalTracks> externalTracks) {
+    externalTracks_ = externalTracks;
+  }
+
   /// @}
 
   /// \brief Stop all CNN background threads.
@@ -280,6 +289,9 @@ private:
 
   bool isInitialized_;        ///< Is the pose initialised?
   const size_t numCameras_;   ///< Number of cameras in the configuration.
+
+  /// Keypoints and track ids from the Kosha learned front end (nullptr: BRISK is used).
+  std::shared_ptr<const ExternalTracks> externalTracks_;
 
   /// @name BRISK detection parameters
   /// @{

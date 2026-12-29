@@ -230,6 +230,23 @@ bool Frontend::detectAndDescribe(size_t cameraIndex, std::shared_ptr<okvis::Mult
   // check there are no keypoints here
   OKVIS_ASSERT_TRUE(Exception, keypoints == nullptr, "external keypoints currently not supported")
 
+  // Kosha learned front end: the keypoints of this image and their track ids were computed
+  // beforehand (DISK + LightGlue + MAGSAC++). Each keypoint gets a descriptor that encodes its
+  // track id, so the matching below associates exactly the keypoints of one track.
+  if (externalTracks_) {
+    std::vector<cv::KeyPoint> externalKeypoints;
+    cv::Mat externalDescriptors;
+    if (!externalTracks_->get(frameOut->timestamp().toNSec(), cameraIndex,
+                              externalKeypoints, externalDescriptors)) {
+      LOG(WARNING) << "no external tracks for the frame at t=" << frameOut->timestamp()
+                   << ", camera " << cameraIndex;
+    }
+    frameOut->resetKeypoints(cameraIndex, externalKeypoints);
+    frameOut->resetDescriptors(cameraIndex, externalDescriptors);
+    frameOut->computeBackProjections(cameraIndex);
+    return true;
+  }
+
   // hack: also initialise those maps for camera-aware extraction
   for (size_t i = 0; i < numCameras_; ++i) {
     if(!std::static_pointer_cast<cv::BriskDescriptorExtractor>(
