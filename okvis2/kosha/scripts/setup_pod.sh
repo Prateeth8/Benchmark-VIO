@@ -120,9 +120,11 @@ echo "==> 4/4 OKVIS2"
 if [ -L "$BUILD" ]; then rm "$BUILD"; fi
 mkdir -p "$BUILD"
 # Without ROS 2, RealSense and the segmentation network (libtorch): none of
-# them is needed to run on a dataset.
+# them is needed to run on a dataset. USE_CUDA=OFF: Ceres would otherwise
+# switch on its CUDA solvers (unused by OKVIS2) wherever it finds the toolkit.
 cmake -S "$OKVIS" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_APPS=ON -DBUILD_TESTS=OFF -DBUILD_ROS2=OFF -DHAVE_LIBREALSENSE=OFF -DUSE_NN=OFF
+  -DBUILD_APPS=ON -DBUILD_TESTS=OFF -DBUILD_ROS2=OFF -DHAVE_LIBREALSENSE=OFF -DUSE_NN=OFF \
+  -DUSE_CUDA=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARKS=OFF
 cmake --build "$BUILD" --target okvis_app_kosha -j"$JOBS"
 
 BIN="$BUILD/okvis_app_kosha"
