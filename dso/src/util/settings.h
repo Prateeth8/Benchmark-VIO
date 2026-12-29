@@ -200,6 +200,16 @@ void handleKey(char k);
 
 
 
+// --- external front end (Kosha): keypoints from a learned detector ---------
+// 0: DSO's own gradient-based pixel selector (original behaviour)
+// 1: new points only on the external keypoints of the keyframe
+// 2: external keypoints, filled up with the gradient-based selector
+extern int setting_extPointMode;
+// mode 1: with fewer keypoints than this the selector fills up as in mode 2
+extern int setting_extMinKeypoints;
+// mode 2 (and the fill of mode 1): fraction of the usual density the selector adds
+extern float setting_extFillFraction;
+
 extern int staticPattern[10][40][2];
 extern int staticPatternNum[10];
 extern int staticPatternPadding[10];

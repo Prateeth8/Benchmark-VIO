@@ -1,7 +1,7 @@
 SET(PROJECT_NAME DSO)
 
 PROJECT(${PROJECT_NAME})
-CMAKE_MINIMUM_REQUIRED(VERSION 2.6)
+CMAKE_MINIMUM_REQUIRED(VERSION 3.5)
 #set(CMAKE_VERBOSE_MAKEFILE ON)
 
 
@@ -17,15 +17,41 @@ find_package(SuiteParse REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(Boost COMPONENTS system thread) 
 
+# Kosha: the Python module pydso (python/pydso.cpp). It links the dso library
+# into a shared object, so the library is built as position-independent code,
+# and it needs neither OpenCV nor Pangolin (images come from Python).
+option(BUILD_PYDSO "Build the pydso Python module" OFF)
+# -march=native makes the binary specific to the CPU it was built on (and
+# changes Eigen's alignment); switch it off for a portable build.
+option(DSO_MARCH_NATIVE "Compile with -march=native" ON)
+
 # optional libraries
-find_package(LibZip QUIET)
-find_package(Pangolin 0.2 QUIET)
-find_package(OpenCV QUIET)
+if (BUILD_PYDSO)
+	set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+	set(LIBZIP_LIBRARY "")
+	set(Pangolin_FOUND FALSE)
+	set(OpenCV_FOUND FALSE)
+else ()
+	find_package(LibZip QUIET)
+	find_package(Pangolin 0.2 QUIET)
+	find_package(OpenCV QUIET)
+endif ()
 
 # flags
 add_definitions("-DENABLE_SSE")
+if (DSO_MARCH_NATIVE)
+	set(DSO_ARCH_FLAGS "-march=native")
+else ()
+	set(DSO_ARCH_FLAGS "-msse4.2")
+endif ()
+if (BUILD_PYDSO)
+	# pybind11 needs C++14 with current compilers
+	set(DSO_STD_FLAG "-std=c++14")
+else ()
+	set(DSO_STD_FLAG "-std=c++0x")
+endif ()
 set(CMAKE_CXX_FLAGS
-   "${SSE_FLAGS} -O3 -g -std=c++0x -march=native"
+   "${SSE_FLAGS} -O3 -g ${DSO_STD_FLAG} ${DSO_ARCH_FLAGS}"
 #   "${SSE_FLAGS} -O3 -g -std=c++0x -fno-omit-frame-pointer"
 )
 
@@ -130,3 +156,14 @@ else()
 	message("--- not building dso_dataset, since either don't have openCV or Pangolin.")
 endif()
 
+
+# Kosha: Python module (see python/pydso.cpp and README_KOSHA.md)
+if (BUILD_PYDSO)
+	find_package(pybind11 CONFIG REQUIRED)
+	message("--- compiling pydso (pybind11 ${pybind11_VERSION}).")
+	pybind11_add_module(pydso ${PROJECT_SOURCE_DIR}/python/pydso.cpp)
+	target_link_libraries(pydso PRIVATE dso boost_system cxsparse ${BOOST_THREAD_LIBRARY})
+	# next to the Python package, where kosha_dso/dso.py imports it
+	set_target_properties(pydso PROPERTIES
+		LIBRARY_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/kosha_dso)
+endif ()

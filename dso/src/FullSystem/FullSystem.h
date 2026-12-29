@@ -160,11 +160,34 @@ public:
 
 
 	void setGammaFunction(float* BInv);
+
+	// ---- Kosha: external front end -------------------------------------
+	// Both apply to the next call of addActiveFrame only.
+	// Keypoints (pixels) of the next image; see setting_extPointMode.
+	void setExternalKeypoints(const std::vector<Eigen::Vector2f> &keypoints);
+	// Motion from the previous image to the next one, estimated outside
+	// (essential matrix / gyroscope): rotation R_cur_prev and, if hasDirection,
+	// the direction of the translation t_cur_prev (its length is unknown and
+	// is taken from the constant-motion model). Used as the first starting
+	// points of the coarse image alignment.
+	void setMotionPrior(const Mat33 &R_cur_prev, const Vec3 &t_dir_cur_prev, bool hasDirection);
+	// statistics of the hooks
+	long int statistics_extPriorUsed;	// frames whose alignment started from the prior
+	long int statistics_extPriorWon;	// ... and kept the result of that start
+	long int statistics_extPoints;		// new points placed on external keypoints
+	long int statistics_selectorPoints;	// new points placed by the pixel selector
 	void setOriginalCalib(const VecXf &originalCalib, int originalW, int originalH);
 
 private:
 
 	CalibHessian Hcalib;
+
+	// Kosha: inputs for the next frame (see setExternalKeypoints / setMotionPrior)
+	std::vector<Eigen::Vector2f> pendingKeypoints;
+	bool pendingPriorValid;
+	bool pendingPriorHasDirection;
+	Mat33 pendingPriorR;
+	Vec3 pendingPriorDir;
 
 
 

@@ -1,0 +1,25 @@
+# Python dependencies of the DSO-Kosha pipeline (run on a CUDA machine).
+#
+#   bash scripts/setup_pod.sh      creates the environment, installs these and
+#                                  builds the pydso C++ module
+#
+# RunPod PyTorch images ship a CUDA build of torch; the environment made by
+# setup_pod.sh sees it (--system-site-packages), so torch is not downloaded
+# again. On a bare image install the CUDA wheel first, e.g.
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+
+# --- runtime -----------------------------------------------------------------
+torch>=2.1                        # DISK / LightGlue / MixVPR inference
+kornia>=0.7.3                     # DISK detector, LightGlue matcher, image filters
+opencv-python-headless>=4.8,<4.12 # MAGSAC++ (cv2.USAC_MAGSAC), PnP, SGBM, CLAHE, I/O
+                                  # (4.12 needs numpy 2)
+numpy>=1.24,<2                    # the GTSAM 4.2 wheels are built against numpy 1
+scipy>=1.10                       # rotations
+matplotlib>=3.7                   # trajectory and failure plots
+tqdm>=4.66
+gtsam>=4.2                        # factor graphs: IMU preintegration, projection
+                                  # and between factors, Levenberg-Marquardt
+
+# --- building the pydso C++ module ---------------------------------------------
+pybind11>=2.12                    # Python <-> C++ bindings (CMake config from pip)
+cmake>=3.24

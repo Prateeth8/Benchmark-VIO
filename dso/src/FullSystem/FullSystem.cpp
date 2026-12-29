@@ -167,6 +167,15 @@ FullSystem::FullSystem()
 	mappingThread = boost::thread(&FullSystem::mappingLoop, this);
 	lastRefStopID=0;
 
+	pendingPriorValid = false;
+	pendingPriorHasDirection = false;
+	pendingPriorR.setIdentity();
+	pendingPriorDir.setZero();
+	statistics_extPriorUsed = 0;
+	statistics_extPriorWon = 0;
+	statistics_extPoints = 0;
+	statistics_selectorPoints = 0;
+
 
 
 	minIdJetVisDebug = -1;
@@ -211,6 +220,20 @@ FullSystem::~FullSystem()
 void FullSystem::setOriginalCalib(const VecXf &originalCalib, int originalW, int originalH)
 {
 
+}
+
+void FullSystem::setExternalKeypoints(const std::vector<Eigen::Vector2f> &keypoints)
+{
+	pendingKeypoints = keypoints;
+}
+
+void FullSystem::setMotionPrior(const Mat33 &R_cur_prev, const Vec3 &t_dir_cur_prev, bool hasDirection)
+{
+	pendingPriorR = R_cur_prev;
+	pendingPriorDir = t_dir_cur_prev;
+	pendingPriorHasDirection = hasDirection && t_dir_cur_prev.norm() > 1e-9;
+	if(pendingPriorHasDirection) pendingPriorDir.normalize();
+	pendingPriorValid = true;
 }
 
 void FullSystem::setGammaFunction(float* BInv)
@@ -284,6 +307,8 @@ Vec4 FullSystem::trackNewCoarse(FrameHessian* fh)
 	AffLight aff_last_2_l = AffLight(0,0);
 
 	std::vector<SE3,Eigen::aligned_allocator<SE3>> lastF_2_fh_tries;
+	int numPriorTries = 0;		// Kosha: tries that come from the external prior
+	int priorDirectionTry = -1;
 	if(allFrameHistory.size() == 2)
 		for(unsigned int i=0;i<lastF_2_fh_tries.size();i++) lastF_2_fh_tries.push_back(SE3());
 	else
@@ -342,12 +367,37 @@ Vec4 FullSystem::trackNewCoarse(FrameHessian* fh)
 			lastF_2_fh_tries.push_back(fh_2_slast.inverse() * lastF_2_slast * SE3(Sophus::Quaterniond(1,rotDelta,rotDelta,rotDelta), Vec3(0,0,0)));	// assume constant motion.
 		}
 
+		// Kosha: start from the motion estimated by the external front end.
+		// Try 0: its rotation with the translation of the constant-motion
+		// model; try 1: the constant-motion model (the original first try);
+		// try 2: its rotation and translation direction, with the length of
+		// the constant-motion translation.
+		if(pendingPriorValid)
+		{
+			SE3 slast_2_fh_const = fh_2_slast.inverse();
+			Sophus::Quaterniond R_prior = Sophus::Quaterniond(pendingPriorR).normalized();
+			lastF_2_fh_tries.insert(lastF_2_fh_tries.begin(),
+					SE3(R_prior, slast_2_fh_const.translation()) * lastF_2_slast);
+			numPriorTries = 1;
+			if(pendingPriorHasDirection)
+			{
+				lastF_2_fh_tries.insert(lastF_2_fh_tries.begin()+2,
+						SE3(R_prior, pendingPriorDir * slast_2_fh_const.translation().norm()) * lastF_2_slast);
+				priorDirectionTry = 2;
+			}
+		}
+
 		if(!slast->poseValid || !sprelast->poseValid || !lastF->shell->poseValid)
 		{
 			lastF_2_fh_tries.clear();
 			lastF_2_fh_tries.push_back(SE3());
+			numPriorTries = 0;
+			priorDirectionTry = -1;
 		}
 	}
+	pendingPriorValid = false;
+	if(numPriorTries > 0) statistics_extPriorUsed++;
+	int winningTry = -1;
 
 
 	Vec3 flowVecs = Vec3(100,100,100);
@@ -400,6 +450,7 @@ Vec4 FullSystem::trackNewCoarse(FrameHessian* fh)
 			aff_g2l = aff_g2l_this;
 			lastF_2_fh = lastF_2_fh_this;
 			haveOneGood = true;
+			winningTry = (int)i;
 		}
 
 		// take over achieved res (always).
@@ -427,6 +478,8 @@ Vec4 FullSystem::trackNewCoarse(FrameHessian* fh)
 	}
 
 	lastCoarseRMSE = achievedRes;
+	if(winningTry >= 0 && (winningTry < numPriorTries || winningTry == priorDirectionTry))
+		statistics_extPriorWon++;
 
 	// no lock required, as fh is not used anywhere yet.
 	fh->shell->camToTrackingRef = lastF_2_fh.inverse();
@@ -816,6 +869,8 @@ void FullSystem::addActiveFrame( ImageAndExposure* image, int id )
     shell->incoming_id = id;
 	fh->shell = shell;
 	allFrameHistory.push_back(shell);
+	fh->extKeypoints.swap(pendingKeypoints);	// Kosha: keypoints of this image
+	pendingKeypoints.clear();
 
 
 	// =========================== make Images / derivatives etc. =========================
@@ -1287,7 +1342,42 @@ void FullSystem::makeNewTraces(FrameHessian* newFrame, float* gtDepth)
 {
 	pixelSelector->allowFast = true;
 	//int numPointsTotal = makePixelStatus(newFrame->dI, selectionMap, wG[0], hG[0], setting_desiredDensity);
-	int numPointsTotal = pixelSelector->makeMaps(newFrame, selectionMap,setting_desiredImmatureDensity);
+	int numPointsTotal = 0;
+	if(setting_extPointMode == 0 || newFrame->extKeypoints.empty())
+	{
+		numPointsTotal = pixelSelector->makeMaps(newFrame, selectionMap,setting_desiredImmatureDensity);
+		statistics_selectorPoints += numPointsTotal;
+	}
+	else
+	{
+		// Kosha: the new points of this keyframe lie on the keypoints of the
+		// external detector. With setting_extPointMode == 2 (or with too few
+		// keypoints) the gradient-based selector adds points in between.
+		const int w = wG[0], h = hG[0];
+		bool fill = setting_extPointMode == 2
+				|| (int)newFrame->extKeypoints.size() < setting_extMinKeypoints;
+		int numSelector = 0;
+		if(fill)
+			numSelector = pixelSelector->makeMaps(newFrame, selectionMap,
+					setting_desiredImmatureDensity*setting_extFillFraction);
+		else
+			memset(selectionMap, 0, sizeof(float)*w*h);
+
+		int numExt = 0;
+		for(const Eigen::Vector2f &kp : newFrame->extKeypoints)
+		{
+			int x = (int)(kp[0]+0.5f);
+			int y = (int)(kp[1]+0.5f);
+			if(x < patternPadding+1 || x >= w-patternPadding-2
+					|| y < patternPadding+1 || y >= h-patternPadding-2) continue;
+			float &sel = selectionMap[x+y*w];
+			if(sel == 0) numExt++; else numSelector--;
+			sel = 1;	// type 1: a point of the finest pyramid level
+		}
+		numPointsTotal = numExt + numSelector;
+		statistics_extPoints += numExt;
+		statistics_selectorPoints += numSelector;
+	}
 
 	newFrame->pointHessians.reserve(numPointsTotal*1.2f);
 	//fh->pointHessiansInactive.reserve(numPointsTotal*1.2f);

@@ -1,0 +1,4 @@
+# Python environment made by <module>/scripts/setup_pod.sh
+.venv/
+__pycache__/
+*.py[cod]

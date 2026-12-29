@@ -212,6 +212,10 @@ bool setting_debugout_runquiet = false;
 int sparsityFactor = 5;	// not actually a setting, only some legacy stuff for coarse initializer.
 
 
+int setting_extPointMode = 0;
+int setting_extMinKeypoints = 300;
+float setting_extFillFraction = 0.5f;
+
 void handleKey(char k)
 {
 	char kkk = k;

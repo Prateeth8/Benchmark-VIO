@@ -140,6 +140,10 @@ struct FrameHessian
 	std::vector<PointHessian*> pointHessiansOut;		// contains all OUTLIER points (= discarded.).
 	std::vector<ImmaturePoint*> immaturePoints;		// contains all OUTLIER points (= discarded.).
 
+	// Kosha: keypoints of an external detector (pixel positions in this
+	// image). makeNewTraces places the new points of a keyframe on them.
+	std::vector<Eigen::Vector2f> extKeypoints;
+
 
 	Mat66 nullspaces_pose;
 	Mat42 nullspaces_affine;
