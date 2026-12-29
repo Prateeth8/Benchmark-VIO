@@ -1,0 +1,36 @@
+{
+  "msckf": {
+    "max_cam_state_size": 20,
+    "position_std_threshold": 8.0,
+    "rotation_threshold": 0.2618,
+    "translation_threshold": 0.4,
+    "tracking_rate_threshold": 0.5,
+    "feature_translation_threshold": -1.0,
+    "mono_feature_translation_threshold": 0.2,
+    "noise_gyro": 0.005,
+    "noise_acc": 0.05,
+    "noise_gyro_bias": 0.001,
+    "noise_acc_bias": 0.01,
+    "noise_feature": 0.035,
+    "initial_cov_velocity": 0.25,
+    "initial_cov_gyro_bias": 0.01,
+    "initial_cov_acc_bias": 0.01,
+    "initial_cov_extrinsic_rotation": 3.0462e-4,
+    "initial_cov_extrinsic_translation": 2.5e-5,
+    "initial_cov_orientation": 1e-3,
+    "init_window": 1.0,
+    "init_max_gyro_bias": 0.03
+  },
+  "imu_noise": "msckf",
+  "features": "all",
+  "gyro_rate_thresh": 3.0,
+  "frontend": {
+    "max_detections": 1024,
+    "grid_size": 40,
+    "magsac_px_threshold": 1.5,
+    "lg_filter_threshold": 0.1,
+    "stereo_epipolar_threshold": 0.005,
+    "stereo_min_depth_m": 0.1,
+    "klt_fallback": false
+  }
+}

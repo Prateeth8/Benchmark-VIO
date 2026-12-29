@@ -8,6 +8,7 @@
 #ifndef MSCKF_VIO_FEATURE_H
 #define MSCKF_VIO_FEATURE_H
 
+#include <cmath>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -127,6 +128,15 @@ struct Feature {
    */
   inline bool initializePosition(
       const CamStateServer& cam_states);
+
+  /*
+   * @brief hasStereo True if the observation (u0, v0, u1, v1)
+   *    holds a cam1 measurement. An observation of cam0 only
+   *    stores NaN in u1 and v1.
+   */
+  static inline bool hasStereo(const Eigen::Vector4d& z) {
+    return std::isfinite(z(2)) && std::isfinite(z(3));
+  }
 
 
   // An unique identifier for the feature.
@@ -305,10 +315,6 @@ bool Feature::initializePosition(
     auto cam_state_iter = cam_states.find(m.first);
     if (cam_state_iter == cam_states.end()) continue;
 
-    // Add the measurement.
-    measurements.push_back(m.second.head<2>());
-    measurements.push_back(m.second.tail<2>());
-
     // This camera pose will take a vector from this camera frame
     // to the world frame.
     Eigen::Isometry3d cam0_pose;
@@ -316,12 +322,23 @@ bool Feature::initializePosition(
         cam_state_iter->second.orientation).transpose();
     cam0_pose.translation() = cam_state_iter->second.position;
 
+    // Add the measurement.
+    measurements.push_back(m.second.head<2>());
+    cam_poses.push_back(cam0_pose);
+
+    // The cam1 measurement is optional: a feature seen by cam0
+    // only carries NaN in its place (see hasStereo()).
+    if (!hasStereo(m.second)) continue;
+
     Eigen::Isometry3d cam1_pose;
     cam1_pose = cam0_pose * CAMState::T_cam0_cam1.inverse();
 
-    cam_poses.push_back(cam0_pose);
+    measurements.push_back(m.second.tail<2>());
     cam_poses.push_back(cam1_pose);
   }
+
+  // At least two views are needed.
+  if (cam_poses.size() < 2) return false;
 
   // All camera poses should be modified such that it takes a
   // vector from the first camera frame in the buffer to this

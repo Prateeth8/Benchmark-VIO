@@ -1,5 +1,9 @@
 # MSCKF\_VIO
 
+> **Benchmark-VIO:** this copy also runs without ROS, with a DISK + LightGlue +
+> MAGSAC++ front end, on the LaMAria sequences. See
+> [benchmark/README.md](benchmark/README.md).
+
 
 The `MSCKF_VIO` package is a stereo version of MSCKF. The software takes in synchronized stereo images and IMU messages and generates real-time 6DOF pose estimation of the IMU frame.
 

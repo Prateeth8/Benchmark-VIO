@@ -1,0 +1,20 @@
+# Stereo MSCKF with the DISK + LightGlue + MAGSAC++ front end, and its
+# comparison with ground truth. Run on a CUDA machine:
+#   pip install -r requirements.txt
+# pip installs the default CUDA build of torch on Linux; for another CUDA
+# version install torch first, e.g.
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+
+# --- runtime -----------------------------------------------------------------
+torch>=2.1                      # GPU tensors, DISK / LightGlue inference
+kornia>=0.7.3                   # DISK detector, LightGlue matcher
+opencv-python-headless>=4.10    # MAGSAC++ (cv2.USAC_MAGSAC), image I/O, optical flow
+numpy>=1.24
+scipy>=1.10                     # rotations for the trajectory evaluation
+matplotlib>=3.7                 # trajectory plot
+tqdm>=4.66
+
+# --- building the pymsckf C++ module -------------------------------------------
+pybind11>=2.12                  # Python <-> C++ bindings (CMake config from pip)
+cmake>=3.24
+ninja>=1.11
