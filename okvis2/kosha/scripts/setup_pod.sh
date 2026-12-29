@@ -15,30 +15,20 @@
 #
 # Environment variables:
 #   VENV       Python environment          (default <repo>/okvis2/.venv)
-#   DEPS_DIR   holds the build folder (default
-#              /workspace/prateeth/benchmark-vio-build/okvis2, so that it
-#              survives a pod restart; without /workspace:
-#              <repo>/../benchmark-vio-build/okvis2). <repo>/okvis2/build is a
-#              link to it. The sources of the four libraries go to
-#              <repo>/okvis2/external/<library>: git cannot create a
-#              repository on the /workspace network volume.
+#   BUILD      build folder                (default <repo>/okvis2/build)
 #   JOBS       parallel compile jobs       (default: usable CPUs, at most 8)
 #
-# Note: RunPod wipes /root when a pod restarts. Clone the repository again and
-# run this script again then: the environment is rebuilt, the C++ build in
-# /workspace is reused. The build needs no GPU.
+# Note: RunPod wipes /root when a pod restarts: clone the repository again and
+# run this script again then (about 15 minutes). Sources and build stay on the
+# local disk because the /workspace network volume refuses the file operations
+# git and CMake need. The build needs no GPU.
 set -euo pipefail
 
 KOSHA="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OKVIS="$(cd "$KOSHA/.." && pwd)"
 REPO="$(cd "$OKVIS/.." && pwd)"
 VENV="${VENV:-$OKVIS/.venv}"
-if [ -z "${DEPS_DIR:-}" ]; then
-  if [ -d /workspace/prateeth ]; then DEPS_DIR=/workspace/prateeth/benchmark-vio-build/okvis2
-  elif [ -d /workspace ]; then DEPS_DIR=/workspace/benchmark-vio-build/okvis2
-  else DEPS_DIR="$(dirname "$REPO")/benchmark-vio-build/okvis2"; fi
-fi
-BUILD="$DEPS_DIR/build"
+BUILD="${BUILD:-$OKVIS/build}"
 
 # CPUs this pod may really use (the machine's core count is visible, the pod
 # is limited to its quota; more compile jobs than that only cost memory).
@@ -54,7 +44,7 @@ JOBS="${JOBS:-$(( CPUS > 8 ? 8 : CPUS ))}"
 exec > >(tee "$OKVIS/setup.log") 2>&1
 echo "repository:   $REPO"
 echo "environment:  $VENV"
-echo "build:        $DEPS_DIR"
+echo "build:        $BUILD"
 echo "jobs:         $JOBS"
 
 # CMake 4 rejects projects that declare compatibility with CMake < 3.5, which
@@ -126,9 +116,9 @@ fetch_at opengv 91f4b19c73450833a40e463ad3648aae80b3a7f3 \
   https://github.com/laurentkneip/opengv.git
 
 echo "==> 4/4 OKVIS2"
+# a link left by an earlier version of this script pointed to /workspace
+if [ -L "$BUILD" ]; then rm "$BUILD"; fi
 mkdir -p "$BUILD"
-if [ -L "$OKVIS/build" ]; then rm "$OKVIS/build"; fi
-if [ ! -e "$OKVIS/build" ]; then ln -s "$BUILD" "$OKVIS/build"; fi
 # Without ROS 2, RealSense and the segmentation network (libtorch): none of
 # them is needed to run on a dataset.
 cmake -S "$OKVIS" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \

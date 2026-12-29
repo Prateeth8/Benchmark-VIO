@@ -64,9 +64,10 @@ bash /root/Benchmark-VIO/okvis2/kosha/scripts/setup_pod.sh
 The script installs the system packages, creates the Python environment
 `okvis2/.venv` (pip upgraded, `requirements.txt` installed), fetches brisk,
 DBoW2, ceres-solver and opengv at the commits OKVIS2 pins, and builds
-`okvis2/build/okvis_app_kosha`. It can be run again after a failure. The C++
-build lives in `/workspace/prateeth/benchmark-vio-build/okvis2`, so it
-survives a pod restart; `/root` does not, clone and run the script again then.
+`okvis2/build/okvis_app_kosha`. It can be run again after a failure.
+Everything is on the pod's local disk (the `/workspace` volume refuses the
+file operations git and CMake need), and `/root` is wiped when a pod
+restarts: clone and run the script again then.
 
 ## The three tests
 
