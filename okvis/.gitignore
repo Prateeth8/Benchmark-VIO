@@ -29,3 +29,10 @@
 
 # Docu
 documentation/html/
+
+# Kosha front end
+__pycache__/
+*.pyc
+setup.log
+.venv/
+build/

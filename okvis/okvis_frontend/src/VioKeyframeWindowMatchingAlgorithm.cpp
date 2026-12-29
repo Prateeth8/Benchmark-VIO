@@ -44,6 +44,8 @@
 #include <okvis/cameras/CameraBase.hpp>
 #include <okvis/MultiFrame.hpp>
 
+#include <unordered_map>
+
 // cameras and distortions
 #include <okvis/cameras/PinholeCamera.hpp>
 #include <okvis/cameras/EquidistantDistortion.hpp>
@@ -497,7 +499,7 @@ void VioKeyframeWindowMatchingAlgorithm<CAMERA_GEOMETRY_T>::setBestMatch(
 
     const double chi2 = err.transpose().eval() * U_tot.inverse() * err;
 
-    if (chi2 > 4.0) {
+    if (chi2 > 4.0 && !trustMatches_) {
       return;
     }
 
@@ -524,6 +526,54 @@ void VioKeyframeWindowMatchingAlgorithm<CAMERA_GEOMETRY_T>::setBestMatch(
 
   }
   numMatches_++;
+}
+
+// Kosha: associate keypoints by the track ids of an external front end.
+template<class CAMERA_GEOMETRY_T>
+void VioKeyframeWindowMatchingAlgorithm<CAMERA_GEOMETRY_T>::matchByTrackId() {
+  doSetup();
+
+  const size_t numA = sizeA();
+  const size_t numB = sizeB();
+  if (numA == 0 || numB == 0) {
+    return;
+  }
+  const std::vector<bool> * rejectedA = nullptr;
+  const std::vector<bool> * rejectedB = nullptr;
+  if (rejected_) {
+    if (mfIdA_ == rejectedFrameId_ && camIdA_ < rejected_->size())
+      rejectedA = &rejected_->at(camIdA_);
+    if (mfIdB_ == rejectedFrameId_ && camIdB_ < rejected_->size())
+      rejectedB = &rejected_->at(camIdB_);
+  }
+
+  // track id -> keypoint index in frame A
+  std::unordered_map<int, size_t> indexA;
+  indexA.reserve(2 * numA);
+  cv::KeyPoint keypoint;
+  for (size_t k = 0; k < numA; ++k) {
+    frameA_->getCvKeypoint(camIdA_, k, keypoint);
+    if (keypoint.class_id < 0)
+      continue;
+    if (rejectedA && k < rejectedA->size() && rejectedA->at(k))
+      continue;
+    indexA[keypoint.class_id] = k;
+  }
+
+  for (size_t k = 0; k < numB; ++k) {
+    frameB_->getCvKeypoint(camIdB_, k, keypoint);
+    if (keypoint.class_id < 0)
+      continue;
+    if (rejectedB && k < rejectedB->size() && rejectedB->at(k))
+      continue;
+    std::unordered_map<int, size_t>::const_iterator it = indexA.find(
+        keypoint.class_id);
+    if (it == indexA.end())
+      continue;
+    if (skipA_[it->second] || skipB_[k])
+      continue;
+    setBestMatch(it->second, k, 0.0);
+  }
 }
 
 template class VioKeyframeWindowMatchingAlgorithm<

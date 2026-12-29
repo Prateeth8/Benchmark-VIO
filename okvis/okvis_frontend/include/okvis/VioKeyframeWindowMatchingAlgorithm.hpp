@@ -42,6 +42,7 @@
 #define INCLUDE_OKVIS_VIOKEYFRAMEWINDOWMATCHINGALGORITHM_HPP_
 
 #include <memory>
+#include <vector>
 
 #include <okvis/DenseMatcher.hpp>
 #include <okvis/MatchingAlgorithm.hpp>
@@ -49,7 +50,9 @@
 #include <okvis/FrameTypedefs.hpp>
 #include <okvis/triangulation/ProbabilisticStereoTriangulator.hpp>
 #include <okvis/MultiFrame.hpp>
+#ifndef OKVIS_NO_BRISK
 #include <brisk/internal/hamming.h>
+#endif
 
 /// \brief okvis Main namespace of this package.
 namespace okvis {
@@ -111,6 +114,42 @@ class VioKeyframeWindowMatchingAlgorithm : public okvis::MatchingAlgorithm {
   virtual float distanceThreshold() const;
   /// \brief Set the distance threshold for which matches exceeding it will not be returned as matches.
   void setDistanceThreshold(float distanceThreshold);
+
+  /// @name Kosha: association by the track ids of an external front end
+  /// @{
+
+  /**
+   * @brief Associate the keypoints of frame A and frame B that carry the same
+   *        track id (cv::KeyPoint::class_id >= 0), in place of the descriptor
+   *        matching of DenseMatcher::match(). Calls doSetup() and then
+   *        setBestMatch() for every pair, so that triangulation, landmark
+   *        initialisation and the insertion of observations are the ones of
+   *        the original front end.
+   */
+  void matchByTrackId();
+
+  /**
+   * @brief 3D-2D associations: skip the chi-square gate on the predicted
+   *        projection. The identity of an external track is known, so the
+   *        prediction is not needed to find it; outliers are left to RANSAC
+   *        and to the robust cost of the estimator.
+   */
+  void setTrustMatches(bool trustMatches) {
+    trustMatches_ = trustMatches;
+  }
+
+  /**
+   * @brief Keypoints of one multiframe that must not be associated any more
+   *        (rejected by RANSAC earlier in the same frame).
+   * @param rejected Per camera, per keypoint; may be null.
+   * @param frameId  Id of the multiframe the flags refer to.
+   */
+  void setRejected(const std::vector<std::vector<bool> > * rejected,
+                   uint64_t frameId) {
+    rejected_ = rejected;
+    rejectedFrameId_ = frameId;
+  }
+  /// @}
 
   /// \brief Should we skip the item in list A? This will be called once for each item in the list
   virtual bool skipA(size_t indexA) const {
@@ -241,6 +280,13 @@ class VioKeyframeWindowMatchingAlgorithm : public okvis::MatchingAlgorithm {
   bool validRelativeUncertainty_ = false;
   bool usePoseUncertainty_ = false;
 
+  /// Kosha: accept 3D-2D associations without the projection gate (see setTrustMatches()).
+  bool trustMatches_ = false;
+  /// Kosha: keypoints of the current frame that RANSAC rejected (per camera), or null.
+  const std::vector<std::vector<bool> > * rejected_ = nullptr;
+  /// Kosha: id of the multiframe rejected_ refers to.
+  uint64_t rejectedFrameId_ = 0;
+
   /// \brief Calculates the distance between two descriptors.
   // copy from BriskDescriptor.hpp
   uint32_t specificDescriptorDistance(
@@ -250,7 +296,17 @@ class VioKeyframeWindowMatchingAlgorithm : public okvis::MatchingAlgorithm {
         Exception, descriptorA != NULL && descriptorB != NULL,
         "Trying to compare a descriptor with a null description vector");
 
+#ifndef OKVIS_NO_BRISK
     return brisk::Hamming::PopcntofXORed(descriptorA, descriptorB, 3/*48 / 16*/);
+#else
+    // build without BRISK: plain Hamming distance over the 48 descriptor bytes
+    uint32_t distance = 0;
+    for (size_t i = 0; i < 48; ++i) {
+      distance += __builtin_popcount(
+          static_cast<unsigned int>(descriptorA[i] ^ descriptorB[i]));
+    }
+    return distance;
+#endif
   }
 };
 

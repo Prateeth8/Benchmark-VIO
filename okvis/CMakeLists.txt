@@ -15,6 +15,11 @@ option (USE_SYSTEM_CERES
         "Use ceres via find_package rather than downloading it as part of okvis" OFF) 
 option (BUILD_APPS
         "Builds a demo app (which requires boost)" ON) 
+# Kosha additions
+option (OKVIS_USE_BRISK
+        "Build the BRISK detector/descriptor. OFF: keypoints must come with the images (external front end)" ON)
+option (BUILD_KOSHA_APP
+        "Builds okvis_app_kosha, which runs on the tracks of an external front end" ON)
 option (BUILD_TESTS
         "Builds all gtests" OFF) 
 SET(N_CORES 3 CACHE STRING "Using N number of cores for parallel build")
@@ -62,6 +67,13 @@ if(APPLE)
 else()
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=native -Wall -std=c++11 -fPIC")
 endif()
+# Kosha: current compilers no longer include these headers implicitly, which
+# the sources of 2014-2016 (okvis, ceres 1.9, opengv) rely on in places.
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include cstddef -include cstdint -include limits -include memory")
+if(NOT OKVIS_USE_BRISK)
+  add_definitions(-DOKVIS_NO_BRISK)
+  message(STATUS "Building without BRISK: external front end only.")
+endif()
 
 if(${CMAKE_HOST_SYSTEM_PROCESSOR} MATCHES "arm*")
   message(STATUS "ARM processor detected, will attempt to use NEON.")
@@ -104,8 +116,16 @@ endif()
 find_package(Glog REQUIRED)
 include_directories(BEFORE ${GLOG_INCLUDE_DIRS}) 
 
+# Kosha: OpenCV 4 installs its headers in a directory of its own
+# (/usr/include/opencv4). The modules that only include OpenCV through the
+# okvis headers do not look for it, so it is made known to all of them here.
+find_package( OpenCV COMPONENTS core highgui imgproc features2d REQUIRED )
+include_directories(${OpenCV_INCLUDE_DIRS})
+
 # brisk
-if(${USE_SYSTEM_BRISK})
+if(NOT OKVIS_USE_BRISK)
+  set(BRISK_LIBRARIES "")
+elseif(${USE_SYSTEM_BRISK})
   find_package( brisk 2 REQUIRED )
   include_directories(BEFORE ${BRISK_INCLUDE_DIRS})
   message(STATUS "Using system brisk. Found at ${BRISK_INCLUDE_DIRS}.")
@@ -147,8 +167,11 @@ if(${USE_SYSTEM_CERES})
 else()
   set(CERES_VERSION 1.9.0)
   set(CERES_TAG 7c57de5080c9f5a4f067e2d20b5f33bad5b1ade6) #version 1.9. Newer ones would need adaptation with ceres::ParameterBlock
+  # Kosha: the repository can be chosen (the GitHub mirror has the same commits)
+  set(CERES_GIT_REPOSITORY "https://ceres-solver.googlesource.com/ceres-solver"
+    CACHE STRING "Git repository the ceres sources are cloned from")
   ExternalProject_Add(ceres_external
-    GIT_REPOSITORY https://ceres-solver.googlesource.com/ceres-solver
+    GIT_REPOSITORY ${CERES_GIT_REPOSITORY}
     GIT_TAG ${CERES_TAG}
     UPDATE_COMMAND ""
     INSTALL_DIR ${CMAKE_BINARY_DIR}
@@ -159,6 +182,10 @@ else()
       -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS} 
       -DBUILD_EXAMPLES:BOOL=OFF
       -DBUILD_TESTING:BOOL=OFF
+      # Kosha: the same Eigen as okvis itself; gflags is only used by the examples
+      -DEIGEN_INCLUDE_DIR:PATH=${EIGEN_INCLUDE_DIR}
+      -DEIGEN_INCLUDE_DIR_HINTS:PATH=${EIGEN_INCLUDE_DIR}
+      -DGFLAGS:BOOL=OFF
     PREFIX ${CMAKE_CURRENT_BINARY_DIR}/ceres
     BUILD_IN_SOURCE 0
     BUILD_COMMAND make -j${N_CORES}
@@ -224,6 +251,7 @@ ExternalProject_Add(opengv_external
       -DCMAKE_INSTALL_PREFIX:PATH=<INSTALL_DIR> 
       -DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE} 
       -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS_WSUPPRESS} # suppress warnings...
+      -DEIGEN_INCLUDE_DIR:PATH=${EIGEN_INCLUDE_DIR} # Kosha: the same Eigen as okvis itself
     PREFIX ${CMAKE_CURRENT_BINARY_DIR}/opengv
     SOURCE_DIR ${CMAKE_CURRENT_BINARY_DIR}/opengv/src/opengv
     INSTALL_DIR ${CMAKE_BINARY_DIR}
@@ -289,7 +317,11 @@ add_dependencies(okvis_time okvis_util)
 
 include_directories(okvis_cv/include)
 add_subdirectory(okvis_cv)
-add_dependencies(okvis_cv brisk okvis_util)
+if(OKVIS_USE_BRISK)
+  add_dependencies(okvis_cv brisk okvis_util)
+else()
+  add_dependencies(okvis_cv okvis_util)
+endif()
 
 include_directories(okvis_common/include)
 add_subdirectory(okvis_common)
@@ -341,9 +373,32 @@ if(BUILD_APPS)
     RUNTIME DESTINATION "${INSTALL_BIN_DIR}" COMPONENT bin)
 endif()
 
+# Kosha: runs on the tracks of an external front end (no images, no display)
+if(BUILD_KOSHA_APP)
+  add_executable(okvis_app_kosha okvis_apps/src/okvis_app_kosha.cpp)
+  target_link_libraries(okvis_app_kosha
+    okvis_util
+    okvis_kinematics
+    okvis_time
+    okvis_cv
+    okvis_common
+    okvis_ceres
+    okvis_timing
+    okvis_matcher
+    okvis_frontend
+    okvis_multisensor_processing
+    ${OpenCV_LIBRARIES}
+    ${GLOG_LIBRARIES}
+    pthread
+  )
+endif()
+
 # installation is invoked in the individual modules...
+if(BUILD_APPS)
+  set(OKVIS_EXPORTED_APPS okvis_app_synchronous)
+endif()
 export (TARGETS 
-    okvis_app_synchronous
+    ${OKVIS_EXPORTED_APPS}
     okvis_util
     okvis_kinematics
     okvis_time

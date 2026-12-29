@@ -422,7 +422,11 @@ void ThreadedKFVio::frameConsumerLoop(size_t cameraIndex) {
         * (*parameters_.nCameraSystem.T_SC(frame->sensorId));
     beforeDetectTimer.stop();
     detectTimer.start();
-    frontend_.detectAndDescribe(frame->sensorId, multiFrame, T_WC, nullptr);
+    // Kosha: keypoints of an external front end are passed on (see Frontend)
+    frontend_.detectAndDescribe(
+        frame->sensorId, multiFrame, T_WC,
+        frame->measurement.deliversKeypoints ?
+            &frame->measurement.keypoints : nullptr);
     detectTimer.stop();
     afterDetectTimer.start();
 

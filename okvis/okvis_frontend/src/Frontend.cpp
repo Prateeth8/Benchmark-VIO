@@ -40,7 +40,11 @@
 
 #include <okvis/Frontend.hpp>
 
+#ifndef OKVIS_NO_BRISK
 #include <brisk/brisk.h>
+#endif
+
+#include <cstdlib>
 
 #include <opencv2/imgproc/imgproc.hpp>
 
@@ -79,7 +83,14 @@ Frontend::Frontend(size_t numCameras)
       matcher_(
           std::unique_ptr<okvis::DenseMatcher>(new okvis::DenseMatcher(4))),
       keyframeInsertionOverlapThreshold_(0.6),
-      keyframeInsertionMatchingRatioThreshold_(0.2) {
+      keyframeInsertionMatchingRatioThreshold_(0.2),
+      externalKeypoints_(false),
+      externalGate_(false),
+      externalMinSharedTracks_(30),
+      rejectedFrameId_(0),
+      externalFramesTotal_(0) {
+  const char* gate = std::getenv("OKVIS_EXTERNAL_GATE");
+  externalGate_ = gate != nullptr && gate[0] == '1';
   // create mutexes for feature detectors and descriptor extractors
   for (size_t i = 0; i < numCameras_; ++i) {
     featureDetectorMutexes_.push_back(
@@ -96,8 +107,19 @@ bool Frontend::detectAndDescribe(size_t cameraIndex,
   OKVIS_ASSERT_TRUE_DBG(Exception, cameraIndex < numCameras_, "Camera index exceeds number of cameras.");
   std::lock_guard<std::mutex> lock(*featureDetectorMutexes_[cameraIndex]);
 
-  // check there are no keypoints here
-  OKVIS_ASSERT_TRUE(Exception, keypoints == nullptr, "external keypoints currently not supported")
+  // Kosha: keypoints of an external front end (class_id = track id). There
+  // are no descriptors; the frames are associated by track id.
+  if (keypoints != nullptr) {
+    frameOut->resetKeypoints(cameraIndex, *keypoints);
+    frameOut->resetDescriptors(cameraIndex, cv::Mat());
+    externalKeypoints_ = true;
+    return true;
+  }
+#ifdef OKVIS_NO_BRISK
+  OKVIS_THROW(Exception,
+              "this build has no BRISK detector (OKVIS_USE_BRISK=OFF): "
+              "keypoints must be delivered with the images")
+#endif
 
   frameOut->setDetector(cameraIndex, featureDetectors_[cameraIndex]);
   frameOut->setExtractor(cameraIndex, descriptorExtractors_[cameraIndex]);
@@ -137,6 +159,15 @@ bool Frontend::dataAssociationAndInitialization(
                       "mixed frame types are not supported yet");
   }
   int num3dMatches = 0;
+
+  // Kosha: nothing of this frame has been rejected yet
+  if (externalKeypoints_) {
+    rejectedFrameId_ = framesInOut->id();
+    rejected_.assign(framesInOut->numFrames(), std::vector<bool>());
+    for (size_t i = 0; i < framesInOut->numFrames(); ++i) {
+      rejected_[i].assign(framesInOut->numKeypoints(i), false);
+    }
+  }
 
   // first frame? (did do addStates before, so 1 frame minimum in estimator)
   if (estimator.numFrames() > 1) {
@@ -267,7 +298,75 @@ bool Frontend::dataAssociationAndInitialization(
   }
   matchStereoTimer.stop();
 
+  if (externalKeypoints_) {
+    logExternalStatistics(estimator, framesInOut, *asKeyframe);
+  }
+
   return true;
+}
+
+// Kosha: descriptor matching, or association by the track ids of an external front end.
+template<class MATCHING_ALGORITHM>
+void Frontend::match(MATCHING_ALGORITHM & matchingAlgorithm) {
+  if (externalKeypoints_) {
+    matchingAlgorithm.setTrustMatches(!externalGate_);
+    matchingAlgorithm.setRejected(&rejected_, rejectedFrameId_);
+    matchingAlgorithm.matchByTrackId();
+  } else {
+    matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+  }
+}
+
+// Kosha: remember that RANSAC rejected a keypoint of the current frame.
+void Frontend::markRejected(size_t cameraIndex, size_t keypointIndex) {
+  if (!externalKeypoints_)
+    return;
+  if (cameraIndex < rejected_.size()
+      && keypointIndex < rejected_[cameraIndex].size()) {
+    if (!rejected_[cameraIndex][keypointIndex])
+      externalStatistics_.rejected++;
+    rejected_[cameraIndex][keypointIndex] = true;
+  }
+}
+
+// Kosha: counts for the log.
+void Frontend::logExternalStatistics(const okvis::Estimator& estimator,
+                                     std::shared_ptr<okvis::MultiFrame> frame,
+                                     bool asKeyframe) {
+  ExternalStatistics& s = externalStatistics_;
+  s.frames++;
+  externalFramesTotal_++;
+  if (asKeyframe)
+    s.keyframes++;
+  for (size_t im = 0; im < frame->numFrames(); ++im) {
+    const size_t num = frame->numKeypoints(im);
+    if (im == 0)
+      s.keypoints += num;
+    for (size_t k = 0; k < num; ++k) {
+      const uint64_t id = frame->landmarkId(im, k);
+      if (id == 0 || !estimator.isLandmarkAdded(id))
+        continue;
+      if (im == 0) {
+        s.withLandmark++;
+        if (estimator.isLandmarkInitialized(id))
+          s.initialized++;
+      } else {
+        s.stereo++;
+      }
+    }
+  }
+  const size_t interval = 100;
+  if (s.frames >= interval) {
+    const double n = double(s.frames);
+    LOG(INFO) << "external tracks: frame " << externalFramesTotal_
+        << ", last " << s.frames << " frames: " << s.keyframes
+        << " keyframes; per frame: cam0 keypoints " << s.keypoints / n
+        << ", with landmark " << s.withLandmark / n << ", initialised "
+        << s.initialized / n << ", other cameras " << s.stereo / n
+        << ", rejected by RANSAC " << s.rejected / n
+        << (isInitialized_ ? "" : " (NOT initialised)");
+    s = ExternalStatistics();
+  }
 }
 
 // Propagates pose, speeds and biases with given IMU measurements.
@@ -301,8 +400,24 @@ bool Frontend::doWeNeedANewKeyframe(
     return true;
   }
 
-  if (!isInitialized_)
-    return false;
+  if (!isInitialized_) {
+    if (!externalKeypoints_)
+      return false;
+    // Kosha: a track that ended cannot be found again (there is no descriptor
+    // to match against a keyframe). Keep a keyframe that shares tracks with
+    // the current frame, or the 2D-2D initialisation runs out of
+    // correspondences.
+    size_t shared = 0;
+    for (size_t im = 0; im < currentFrame->numFrames(); ++im) {
+      size_t count = 0;
+      for (size_t k = 0; k < currentFrame->numKeypoints(im); ++k) {
+        if (currentFrame->landmarkId(im, k) != 0)
+          count++;
+      }
+      shared = std::max(shared, count);
+    }
+    return shared < externalMinSharedTracks_;
+  }
 
   double overlap = 0.0;
   double ratio = 0.0;
@@ -400,7 +515,7 @@ int Frontend::matchToKeyframes(okvis::Estimator& estimator,
       matchingAlgorithm.setFrames(olderFrameId, currentFrameId, im, im);
 
       // match 3D-2D
-      matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+      match(matchingAlgorithm);
       retCtr += matchingAlgorithm.numMatches();
       numUncertainMatches += matchingAlgorithm.numUncertainMatches();
 
@@ -424,7 +539,7 @@ int Frontend::matchToKeyframes(okvis::Estimator& estimator,
       matchingAlgorithm.setFrames(olderFrameId, currentFrameId, im, im);
 
       // match 2D-2D for initialization of new (mono-)correspondences
-      matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+      match(matchingAlgorithm);
       retCtr += matchingAlgorithm.numMatches();
       numUncertainMatches += matchingAlgorithm.numUncertainMatches();
     }
@@ -489,7 +604,7 @@ int Frontend::matchToLastFrame(okvis::Estimator& estimator,
     matchingAlgorithm.setFrames(lastFrameId, currentFrameId, im, im);
 
     // match 3D-2D
-    matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+    match(matchingAlgorithm);
     retCtr += matchingAlgorithm.numMatches();
   }
 
@@ -504,7 +619,7 @@ int Frontend::matchToLastFrame(okvis::Estimator& estimator,
     matchingAlgorithm.setFrames(lastFrameId, currentFrameId, im, im);
 
     // match 2D-2D for initialization of new (mono-)correspondences
-    matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+    match(matchingAlgorithm);
     retCtr += matchingAlgorithm.numMatches();
   }
 
@@ -542,15 +657,15 @@ void Frontend::matchStereo(okvis::Estimator& estimator,
       matchingAlgorithm.setFrames(mfId, mfId, im0, im1);  // newest frame
 
       // match 2D-2D
-      matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+      match(matchingAlgorithm);
 
       // match 3D-2D
       matchingAlgorithm.setMatchingType(MATCHING_ALGORITHM::Match3D2D);
-      matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+      match(matchingAlgorithm);
 
       // match 2D-3D
       matchingAlgorithm.setFrames(mfId, mfId, im1, im0);  // newest frame
-      matcher_->match<MATCHING_ALGORITHM>(matchingAlgorithm);
+      match(matchingAlgorithm);
     }
   }
 
@@ -629,6 +744,7 @@ int Frontend::runRansac3d2d(okvis::Estimator& estimator,
 
         // reset ID:
         currentFrame->setLandmarkId(camIdx, keypointIdx, 0);
+        markRejected(camIdx, keypointIdx);
 
         // remove observation
         if (removeOutliers) {
@@ -740,9 +856,14 @@ int Frontend::runRansac2d2d(okvis::Estimator& estimator,
       size_t idxB = adapter.getMatchKeypointIdxB(k);
       if (!inliers[k]) {
 
-        uint64_t lmId = multiFrame->landmarkId(im, k);
+        // Kosha: upstream resets the keypoint with the index of the
+        // correspondence (k), not the keypoint of the correspondence (idxB).
+        // That is kept for the BRISK front end; external tracks use idxB.
+        const size_t idx = externalKeypoints_ ? idxB : k;
+        uint64_t lmId = multiFrame->landmarkId(im, idx);
         // reset ID:
-        multiFrame->setLandmarkId(im, k, 0);
+        multiFrame->setLandmarkId(im, idx, 0);
+        markRejected(im, idx);
         // remove observation
         if (removeOutliers) {
           if (lmId != 0 && estimator.isLandmarkAdded(lmId)){
@@ -811,6 +932,7 @@ int Frontend::runRansac2d2d(okvis::Estimator& estimator,
 
 // (re)instantiates feature detectors and descriptor extractors. Used after settings changed or at startup.
 void Frontend::initialiseBriskFeatureDetectors() {
+#ifndef OKVIS_NO_BRISK
   for (auto it = featureDetectorMutexes_.begin();
       it != featureDetectorMutexes_.end(); ++it) {
     (*it)->lock();
@@ -840,6 +962,7 @@ void Frontend::initialiseBriskFeatureDetectors() {
       it != featureDetectorMutexes_.end(); ++it) {
     (*it)->unlock();
   }
+#endif  // OKVIS_NO_BRISK
 }
 
 }  // namespace okvis

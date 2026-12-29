@@ -41,7 +41,9 @@
 #ifndef INCLUDE_OKVIS_FRONTEND_HPP_
 #define INCLUDE_OKVIS_FRONTEND_HPP_
 
+#include <atomic>
 #include <mutex>
+#include <vector>
 #include <okvis/assert_macros.hpp>
 #include <okvis/Estimator.hpp>
 #include <okvis/VioFrontendInterface.hpp>
@@ -82,7 +84,11 @@ class Frontend : public VioFrontendInterface {
    * @param T_WC        Pose of camera with index cameraIndex at image capture time.
    * @param[in] keypoints If the keypoints are already available from a different source, provide them here
    *                      in order to skip detection.
-   * @warning Using keypoints from a different source is not yet implemented.
+   * @remark Kosha: keypoints of an external front end are accepted. Their
+   *         cv::KeyPoint::class_id is the track id (one id per landmark over
+   *         cameras and frames) and cv::KeyPoint::size sets the measurement
+   *         noise (sigma [px] = 0.8 * size / 12). The frames are then
+   *         associated by track id instead of by BRISK descriptors.
    * @return True if successful.
    */
   virtual bool detectAndDescribe(size_t cameraIndex,
@@ -411,6 +417,43 @@ class Frontend : public VioFrontendInterface {
 
   /// (re)instantiates feature detectors and descriptor extractors. Used after settings changed or at startup.
   void initialiseBriskFeatureDetectors();
+
+  /// @name Kosha: keypoints and tracks of an external front end
+  /// @{
+
+  /// \brief Runs the descriptor matcher, or the association by track id if
+  ///        the keypoints come from an external front end.
+  template<class MATCHING_ALGORITHM>
+  void match(MATCHING_ALGORITHM & matchingAlgorithm);
+
+  /// \brief Remember that RANSAC rejected a keypoint of the current frame.
+  void markRejected(size_t cameraIndex, size_t keypointIndex);
+
+  /// \brief Counts for the log (external front end only).
+  void logExternalStatistics(const okvis::Estimator& estimator,
+                             std::shared_ptr<okvis::MultiFrame> frame,
+                             bool asKeyframe);
+
+  std::atomic<bool> externalKeypoints_;  ///< Keypoints are delivered with the images.
+  bool externalGate_;  ///< Keep the projection gate of 3D-2D matches (OKVIS_EXTERNAL_GATE=1).
+  /// Before initialisation: new keyframe if fewer tracks are shared with the keyframes.
+  size_t externalMinSharedTracks_;
+  std::vector<std::vector<bool> > rejected_;  ///< Per camera and keypoint of the current frame.
+  uint64_t rejectedFrameId_;  ///< The multiframe rejected_ refers to.
+
+  /// Sums since the last log line.
+  struct ExternalStatistics {
+    size_t frames = 0;
+    size_t keyframes = 0;
+    size_t keypoints = 0;    ///< camera 0
+    size_t withLandmark = 0; ///< camera 0, observation in the estimator
+    size_t initialized = 0;  ///< of those: landmark initialised
+    size_t stereo = 0;       ///< keypoints of the other cameras with an observation
+    size_t rejected = 0;     ///< rejected by RANSAC, all cameras
+  };
+  ExternalStatistics externalStatistics_;
+  size_t externalFramesTotal_;
+  /// @}
 
 };
 
