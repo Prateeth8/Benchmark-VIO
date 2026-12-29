@@ -170,6 +170,25 @@ struct BadSlamConfig {
       "Whether to use a constant motion model to predict the next frame's pose.";
   bool use_motion_model = true;
   
+  // Learned front end (Kosha): relative poses of consecutive frames estimated
+  // outside of this program (DISK keypoints, LightGlue matches, MAGSAC++).
+  static constexpr const char* frontend_poses_path_help =
+      "Text file with the relative pose of every frame to its previous frame,"
+      " estimated by an external (learned) front end. One line per frame:"
+      " frame_index status tx ty tz qx qy qz qw [inlier_count], giving"
+      " previous_frame_T_frame. status: 0 = no pose, 1 = rotation and"
+      " translation direction only (scale extrapolated), 2 = metric. Lines"
+      " starting with # are ignored. If empty, the front end is not used.";
+  string frontend_poses_path = "";
+  
+  static constexpr const char* frontend_mode_help =
+      "How the poses given with --frontend_poses are used. 'prior': as the"
+      " initial estimate of the direct frame-to-keyframe alignment, in place of"
+      " the constant motion model (which remains the second candidate)."
+      " 'replace': as the odometry result itself, without direct alignment"
+      " (frames without a metric front-end pose are still aligned directly).";
+  string frontend_mode = "prior";
+  
   
   // --- Bundle adjustment parameters ---
   

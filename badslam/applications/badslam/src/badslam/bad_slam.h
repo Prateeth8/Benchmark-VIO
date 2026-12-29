@@ -234,6 +234,19 @@ class BadSlam {
   // Estimates the RGB-D frame's pose from odometry based on the last keyframe.
   void RunOdometry(int frame_index);
   
+  // Loads the relative poses of the external front end (see
+  // BadSlamConfig::frontend_poses_path). Returns false if the file cannot be
+  // read.
+  bool LoadFrontendPoses(const string& path);
+  
+  // Returns the front-end pose of the given frame relative to the frame before
+  // it, or nullptr if there is none or the previous frame was not processed.
+  // *metric is set to true if the translation has a measured scale.
+  const SE3f* GetFrontendPose(int frame_index, bool* metric) const;
+  
+  // Logs how the front-end poses were used.
+  void LogFrontendStatistics() const;
+  
   // Adds a keyframe to bundle adjustment. Perform loop detection and closure.
   // If loop detection is disabled, gray_image may be empty.
   void AddKeyframeToBA(
@@ -259,6 +272,23 @@ class BadSlam {
   
   
   // Odometry attributes.
+  
+  // Relative poses from the external front end, indexed by frame index:
+  // previous_frame_T_frame and its status (0: none, 1: scale extrapolated,
+  // 2: metric).
+  vector<SE3f> frontend_prev_tr_frame_;
+  vector<u8> frontend_status_;
+  bool frontend_replaces_tracking_ = false;
+  // Index of the frame that ProcessFrame() handled last, or -1.
+  int frontend_last_processed_frame_ = -1;
+  // Statistics.
+  int frontend_frames_with_pose_ = 0;
+  int frontend_frames_without_pose_ = 0;
+  int frontend_frames_replaced_ = 0;
+  double frontend_translation_diff_sum_ = 0;  // front end vs. final odometry, meters
+  double frontend_rotation_diff_sum_ = 0;  // degrees
+  double motion_model_translation_diff_sum_ = 0;  // constant motion vs. final odometry
+  double motion_model_rotation_diff_sum_ = 0;
   
   // Base keyframe for odometry tracking. Points to externally managed memory.
   // TODO: Is it ensured that DirectBA won't modify (in an incompatible way) / delete this keyframe while it is used here?

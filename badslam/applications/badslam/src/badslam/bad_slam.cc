@@ -28,7 +28,10 @@
 
 #include "badslam/bad_slam.h"
 
+#include <cmath>
+#include <fstream>
 #include <iomanip>
+#include <sstream>
 
 #include <boost/filesystem.hpp>
 
@@ -165,10 +168,110 @@ BadSlam::BadSlam(
     }
   }
   
+  if (!config.frontend_poses_path.empty()) {
+    if (!LoadFrontendPoses(config.frontend_poses_path)) {
+      LOG(ERROR) << "Cannot read the front-end poses: " << config.frontend_poses_path;
+      valid_ = false;
+    }
+    frontend_replaces_tracking_ = (config.frontend_mode == "replace");
+  }
+  
   if (config.parallel_ba) {
     // Start a separate thread for bundle adjustment.
     RestartBAThread();
   }
+}
+
+bool BadSlam::LoadFrontendPoses(const string& path) {
+  std::ifstream file(path);
+  if (!file) {
+    return false;
+  }
+  
+  frontend_prev_tr_frame_.clear();
+  frontend_status_.clear();
+  
+  int num_metric = 0;
+  int num_direction_only = 0;
+  string line;
+  while (std::getline(file, line)) {
+    if (line.empty() || line[0] == '#') {
+      continue;
+    }
+    
+    int frame_index;
+    int status;
+    double tx, ty, tz, qx, qy, qz, qw;
+    if (sscanf(line.c_str(), "%d %d %lf %lf %lf %lf %lf %lf %lf",
+               &frame_index, &status, &tx, &ty, &tz, &qx, &qy, &qz, &qw) != 9) {
+      LOG(ERROR) << "Cannot parse front-end pose line: " << line;
+      return false;
+    }
+    if (frame_index < 0) {
+      LOG(ERROR) << "Negative frame index in front-end pose line: " << line;
+      return false;
+    }
+    
+    Eigen::Quaterniond q(qw, qx, qy, qz);
+    if (status < 0 || status > 2 || !(q.norm() > 1e-6)) {
+      status = 0;
+    }
+    
+    if (static_cast<usize>(frame_index) >= frontend_status_.size()) {
+      frontend_prev_tr_frame_.resize(frame_index + 1);
+      frontend_status_.resize(frame_index + 1, 0);
+    }
+    frontend_status_[frame_index] = status;
+    if (status > 0) {
+      q.normalize();
+      frontend_prev_tr_frame_[frame_index] =
+          SE3f(q.cast<float>(), Vec3f(tx, ty, tz));
+      if (status == 2) {
+        ++ num_metric;
+      } else {
+        ++ num_direction_only;
+      }
+    }
+  }
+  
+  LOG(INFO) << "Front end: read relative poses for " << frontend_status_.size()
+            << " frames from " << path << " (" << num_metric << " metric, "
+            << num_direction_only << " with extrapolated scale), mode: "
+            << config_.frontend_mode;
+  return true;
+}
+
+const SE3f* BadSlam::GetFrontendPose(int frame_index, bool* metric) const {
+  if (frame_index < 0 ||
+      static_cast<usize>(frame_index) >= frontend_status_.size() ||
+      frontend_status_[frame_index] == 0 ||
+      frontend_last_processed_frame_ != frame_index - 1) {
+    return nullptr;
+  }
+  *metric = frontend_status_[frame_index] == 2;
+  return &frontend_prev_tr_frame_[frame_index];
+}
+
+void BadSlam::LogFrontendStatistics() const {
+  if (frontend_status_.empty()) {
+    return;
+  }
+  
+  std::ostringstream text;
+  text << "Front end: pose used on " << frontend_frames_with_pose_
+       << " frames, missing on " << frontend_frames_without_pose_
+       << " frames (constant motion model used there), direct alignment skipped on "
+       << frontend_frames_replaced_ << " frames.";
+  int compared = frontend_frames_with_pose_ - frontend_frames_replaced_;
+  if (compared > 0) {
+    text << " Mean difference to the final odometry pose over " << compared
+         << " frames: front end " << (frontend_translation_diff_sum_ / compared)
+         << " m, " << (frontend_rotation_diff_sum_ / compared)
+         << " deg; constant motion model "
+         << (motion_model_translation_diff_sum_ / compared) << " m, "
+         << (motion_model_rotation_diff_sum_ / compared) << " deg.";
+  }
+  LOG(INFO) << text.str();
 }
 
 void BadSlam::ProcessFrame(int frame_index, bool force_keyframe) {
@@ -211,6 +314,7 @@ void BadSlam::ProcessFrame(int frame_index, bool force_keyframe) {
   }
   
   keyframe_created_ = create_keyframe;
+  frontend_last_processed_frame_ = frame_index;
   
   // Perform bundle adjustment until convergence / reaching the maximum (planned) iteration count in offline mode,
   // or additionally only until the time for the current frame ran out in real-time mode.
@@ -286,6 +390,8 @@ BadSlam::~BadSlam() {
   if (ba_thread_) {
     StopBAThreadAndWaitForIt();
   }
+  
+  LogFrontendStatistics();
   
   for (cudaEvent_t event : queued_keyframes_events_) {
     cudaEventDestroy(event);
@@ -841,6 +947,25 @@ void BadSlam::RunOdometry(int frame_index) {
       &base_kf_tr_frame_initial_estimate,
       &base_kf_tr_frame_initial_estimate_2);
   
+  // If the external front end estimated this frame's motion, use it as the
+  // first initial estimate. The constant motion model remains the second
+  // candidate, so a wrong front-end pose can still be rejected by the direct
+  // alignment (which starts from the candidate with the lower cost).
+  // base_kf_tr_frame_.back() is the pose of the previous frame.
+  bool frontend_pose_metric = false;
+  const SE3f* frontend_prev_tr_frame = GetFrontendPose(frame_index, &frontend_pose_metric);
+  const SE3f motion_model_estimate = base_kf_tr_frame_initial_estimate;
+  if (frontend_prev_tr_frame) {
+    base_kf_tr_frame_initial_estimate_2 = motion_model_estimate;
+    base_kf_tr_frame_initial_estimate =
+        base_kf_tr_frame_.back() * (*frontend_prev_tr_frame);
+    ++ frontend_frames_with_pose_;
+  } else if (!frontend_status_.empty()) {
+    ++ frontend_frames_without_pose_;
+  }
+  const bool skip_direct_alignment =
+      frontend_replaces_tracking_ && frontend_prev_tr_frame && frontend_pose_metric;
+  
   // Convert the raw u16 depths of the current frame to calibrated float
   // depths and transform the color image to depth intrinsics (and image size)
   // such that the code from the multi-res odometry tracking can be re-used
@@ -908,6 +1033,10 @@ void BadSlam::RunOdometry(int frame_index) {
   direct_ba_->Unlock();
   
   SE3f base_T_frame_estimate;
+  if (skip_direct_alignment) {
+    base_T_frame_estimate = base_kf_tr_frame_initial_estimate;
+    ++ frontend_frames_replaced_;
+  } else {
   TrackFramePairwise(
       &pairwise_tracking_buffers_,
       stream_,
@@ -937,6 +1066,17 @@ void BadSlam::RunOdometry(int frame_index) {
       base_kf_tr_frame_initial_estimate,
       base_kf_tr_frame_initial_estimate_2,
       &base_T_frame_estimate);
+  
+  if (frontend_prev_tr_frame) {
+    // How far was each prediction from the pose the direct alignment found?
+    SE3f frontend_diff = base_kf_tr_frame_initial_estimate.inverse() * base_T_frame_estimate;
+    SE3f motion_model_diff = motion_model_estimate.inverse() * base_T_frame_estimate;
+    frontend_translation_diff_sum_ += frontend_diff.translation().norm();
+    frontend_rotation_diff_sum_ += 180. / M_PI * frontend_diff.so3().log().norm();
+    motion_model_translation_diff_sum_ += motion_model_diff.translation().norm();
+    motion_model_rotation_diff_sum_ += 180. / M_PI * motion_model_diff.so3().log().norm();
+  }
+  }  // end of !skip_direct_alignment
   
   direct_ba_->Lock();
   SE3f new_global_T_frame = base_kf_global_T_frame_ * base_T_frame_estimate;

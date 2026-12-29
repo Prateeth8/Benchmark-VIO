@@ -132,6 +132,14 @@ int LIBVIS_QT_MAIN(int argc, char** argv) {
   bad_slam_config.use_motion_model =
       !cmd_parser.Flag("--no_motion_model", "Disables the constant motion model that is used to predict the next frame's pose.");
   
+  cmd_parser.NamedParameter(
+      "--frontend_poses", &bad_slam_config.frontend_poses_path,
+      /*required*/ false, bad_slam_config.frontend_poses_path_help);
+  
+  cmd_parser.NamedParameter(
+      "--frontend_mode", &bad_slam_config.frontend_mode,
+      /*required*/ false, bad_slam_config.frontend_mode_help);
+  
   
   // Bundle adjustment parameters.
   cmd_parser.NamedParameter(
@@ -453,6 +461,13 @@ int LIBVIS_QT_MAIN(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   
+  if (bad_slam_config.frontend_mode != "prior" &&
+      bad_slam_config.frontend_mode != "replace") {
+    LOG(ERROR) << "--frontend_mode must be 'prior' or 'replace', got: "
+               << bad_slam_config.frontend_mode;
+    return EXIT_FAILURE;
+  }
+  
   // Derive some parameters from program arguments.
   float depth_camera_scaling =
       1.0f / powf(2, bad_slam_config.pyramid_level_for_depth);
@@ -625,6 +640,11 @@ int LIBVIS_QT_MAIN(int argc, char** argv) {
   
   unique_ptr<BadSlam> bad_slam(new BadSlam(bad_slam_config, &rgbd_video,
                                            render_window, nullptr));
+  
+  if (!bad_slam->valid()) {
+    LOG(ERROR) << "BAD SLAM could not be initialized.";
+    return EXIT_FAILURE;
+  }
   
   if (!import_calibration_path.empty()) {
     if (!LoadCalibration(&bad_slam->direct_ba(), import_calibration_path)) {
