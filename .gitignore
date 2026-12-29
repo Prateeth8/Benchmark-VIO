@@ -1,0 +1,4 @@
+# Python environment and dependencies built by AirSLAM/scripts/setup_pod.sh
+.venv/
+.deps/
+__pycache__/

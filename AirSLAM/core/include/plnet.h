@@ -1,6 +1,9 @@
 #ifndef PLNET_PLNET_H
 #define PLNET_PLNET_H
 
+#include "build_options.h"
+#if AIRSLAM_WITH_TENSORRT
+
 #include <NvInfer.h>
 
 #include <Eigen/Core>
@@ -80,4 +83,5 @@ class PLNet {
 typedef std::shared_ptr<PLNet> PLNetPtr;
 
 #endif  // AIRSLAM_PLNET_SUPPORTED
+#endif  // AIRSLAM_WITH_TENSORRT
 #endif  // PLNET_PLNET_H

@@ -41,7 +41,11 @@ int RunVisualOdometryApp(VisualOdometryConfigs& configs, PublisherPtr publisher,
 
   Dataset dataset(configs.dataroot, map_builder.UseIMU());
   size_t dataset_length = dataset.GetDatasetLength();
-  std::cout << "dataset done" << std::endl;
+  std::cout << "dataset done, " << dataset_length << " stereo images" << std::endl;
+  if(configs.max_frames > 0 && dataset_length > static_cast<size_t>(configs.max_frames)){
+    dataset_length = configs.max_frames;
+    std::cout << "max_frames: only the first " << dataset_length << " are processed" << std::endl;
+  }
 
   double sum_time = 0;
   int image_num = 0;
@@ -89,6 +93,7 @@ int FinishMapping(MapBuilder& map_builder, const std::string& saving_dir){
     return 1;
   }
   map_builder.SaveTrajectory(ConcatenateFolderAndFileName(saving_dir, "trajectory_v0.txt"));
+  map_builder.SaveFrameTrajectory(ConcatenateFolderAndFileName(saving_dir, "frame_trajectory.txt"));
   map_builder.SaveStageTimes(ConcatenateFolderAndFileName(saving_dir, "stage_times.txt"));
   map_builder.SaveMap(saving_dir);
   return 0;

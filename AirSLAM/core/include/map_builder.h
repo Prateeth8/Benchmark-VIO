@@ -87,6 +87,10 @@ public:
   void PublishFrame(FramePtr frame, cv::Mat& image, FrameType frame_type, std::vector<cv::DMatch>& matches);
   void SaveTrajectory();
   void SaveTrajectory(std::string file_path);
+  // The pose of every frame (camera in the world, TUM format), not only of the keyframes. A frame is stored relative
+  // to its reference keyframe, so the file follows the keyframe poses as they are after the last optimization.
+  // Call it after Stop().
+  void SaveFrameTrajectory(const std::string& file_path);
   // per-stage timing summary (stage_times.h) of everything run so far
   void SaveStageTimes(const std::string& file_path);
   void SaveMap(const std::string& map_root);
@@ -124,6 +128,14 @@ private:
 
   // for imu
   Preinteration _preinteration_keyframe;
+
+  // pose of every frame relative to a keyframe (tracking thread)
+  struct FramePoseRecord{
+    double time;
+    FramePtr keyframe;
+    Eigen::Matrix4d T_keyframe_frame;
+  };
+  std::vector<FramePoseRecord> _frame_poses;
 
 private:
   // class

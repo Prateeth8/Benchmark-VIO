@@ -3,6 +3,8 @@
 #include <Eigen/Core>
 #include <opencv2/core/eigen.hpp>
 
+#include <Eigen/Geometry>
+
 #include "camera.h"
 #include "utils.h"
 
@@ -47,9 +49,45 @@ Camera::Camera(const std::string& camera_file){
     _fy_inv = 1.0 / _fy;
 
     _bf = _fx * std::abs(Tc1c0(0, 3));
+
+    const int stereo_model = file_node["stereo_model"] ? file_node["stereo_model"].as<int>() : 0;
+    if(stereo_model == 1){
+      _general_stereo = true;
+      if(file_node["stereo_epipolar_threshold"]){
+        _stereo_epipolar_thr = file_node["stereo_epipolar_threshold"].as<double>();
+      }
+      const Eigen::Matrix4d Tc0c1 = Tbc0.inverse() * Tbc1;
+      _R01 = Tc0c1.block<3, 3>(0, 0);
+      _t01 = Tc0c1.block<3, 1>(0, 3);
+      const double baseline = _t01.norm();
+      if(baseline < 1e-6){
+        std::cout << "stereo_model 1: the two cameras have no baseline" << std::endl;
+        exit(0);
+      }
+      Eigen::Matrix3d K1_eigen;
+      cv::cv2eigen(K1, K1_eigen);
+      _K1_inv = K1_eigen.inverse();
+      const Eigen::Vector3d e = _t01 / baseline;
+      Eigen::Matrix3d e_hat;
+      e_hat << 0.0, -e(2), e(1), e(2), 0.0, -e(0), -e(1), e(0), 0.0;
+      _E01 = e_hat * _R01;
+      // the baseline of the rectified pair that the stored right positions refer to
+      _bf = _fx * baseline;
+      const double angle = Eigen::AngleAxisd(_R01).angle() * 180.0 / M_PI;
+      std::cout << "Camera: general stereo pair, baseline " << baseline << " m, " << angle 
+                << " deg between the optical axes" << std::endl;
+    }else if(stereo_model != 0){
+      std::cout << "stereo_model " << stereo_model << " is unknown (0 rectified pair, 1 general pair)" << std::endl;
+      exit(0);
+    }
+
     _max_x_diff = _bf / _depth_lower_thr;
     _min_x_diff = _bf / _depth_upper_thr;
   }else{
+    if(file_node["stereo_model"] && file_node["stereo_model"].as<int>() != 0){
+      std::cout << "stereo_model 1 needs undistorted images (distortion_type 0)" << std::endl;
+      exit(0);
+    }
     Eigen::Matrix3d R10_eigen = Tc1c0.block<3, 3>(0, 0);
     Eigen::Vector3d t10_eigen = Tc1c0.block<3, 1>(0, 3);
     cv::eigen2cv(R10_eigen, R10);
@@ -136,6 +174,13 @@ Camera& Camera::operator=(const Camera& camera){
   _acc_noise = camera._acc_noise;
   _gyr_walk = camera._gyr_walk;
   _acc_walk = camera._acc_walk;
+
+  _general_stereo = camera._general_stereo;
+  _stereo_epipolar_thr = camera._stereo_epipolar_thr;
+  _K1_inv = camera._K1_inv;
+  _R01 = camera._R01;
+  _t01 = camera._t01;
+  _E01 = camera._E01;
   return *this;
 }
 
@@ -283,4 +328,29 @@ bool Camera::BackProjectStereo(const Eigen::Vector3d& keypoint, Eigen::Vector3d&
   double d = _bf / (keypoint(0) - keypoint(2));
   output = output * d;
   return true;
+}
+
+bool Camera::TriangulateGeneralStereo(const Eigen::Vector2d& keypoint_left, const Eigen::Vector2d& keypoint_right, 
+    double& depth) const{
+  Eigen::Vector3d b0((keypoint_left(0) - _cx) * _fx_inv, (keypoint_left(1) - _cy) * _fy_inv, 1.0);
+  Eigen::Vector3d b1 = _K1_inv * Eigen::Vector3d(keypoint_right(0), keypoint_right(1), 1.0);
+  b0.normalize();
+  b1.normalize();
+  if(std::abs(b0.dot(_E01 * b1)) > _stereo_epipolar_thr) return false;
+
+  // The point is l0 * b0 on the left ray and _t01 + l1 * r1 on the right ray (left camera frame): the two
+  // distances that bring the rays closest to each other
+  const Eigen::Vector3d r1 = _R01 * b1;
+  const double c = b0.dot(r1);
+  const double denominator = 1.0 - c * c;
+  if(denominator < 1e-8) return false;  // parallel rays: a point at infinity
+  const double b0t = b0.dot(_t01);
+  const double r1t = r1.dot(_t01);
+  const double l0 = (b0t - c * r1t) / denominator;
+  const double l1 = (c * b0t - r1t) / denominator;
+  if(l0 <= 0.0 || l1 <= 0.0) return false;
+
+  const Eigen::Vector3d point = 0.5 * (l0 * b0 + _t01 + l1 * r1);
+  depth = point(2);
+  return depth > _depth_lower_thr && depth < _depth_upper_thr;
 }

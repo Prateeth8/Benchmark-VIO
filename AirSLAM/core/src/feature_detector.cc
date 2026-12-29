@@ -5,8 +5,33 @@
 #include "plnet.h"
 #include "feature_detector.h"
 #include "utils.h"
+#if AIRSLAM_WITH_KORNIA
+#include "kornia_frontend.h"
+#endif
 
 FeatureDetector::FeatureDetector(const PLNetConfig& plnet_config) : _plnet_config(plnet_config){
+  if(_plnet_config.kornia.enabled){
+#if AIRSLAM_WITH_KORNIA
+    // points only: the keyframes have no lines and no junctions, as with plnet.use_plnet = 0
+    _use_plnet = false;
+    _use_superpoint = true;
+    _points_from_superpoint = false;
+    _kornia = KorniaFrontend::Get(_plnet_config.kornia);
+    std::cout << "Feature detector: DISK (kornia) on all frames, up to " << _plnet_config.kornia.max_keypoints
+              << " keypoints, points only" << std::endl;
+    return;
+#else
+    std::cout << "Error: frontend.type = disk_lightglue, but this build has no kornia front end "
+              << "(configure with -DAIRSLAM_WITH_KORNIA=ON)." << std::endl;
+    exit(1);
+#endif
+  }
+
+#if !AIRSLAM_WITH_TENSORRT
+  std::cout << "Error: this build has no TensorRT networks (AIRSLAM_WITH_TENSORRT=OFF). "
+            << "Set frontend.type to disk_lightglue in the config." << std::endl;
+  exit(1);
+#else
   // keyframe detector: PLNet if configured so, or by default when this TensorRT version can run it
 #if AIRSLAM_PLNET_SUPPORTED
   _use_plnet = (_plnet_config.use_plnet != 0);
@@ -58,6 +83,7 @@ FeatureDetector::FeatureDetector(const PLNetConfig& plnet_config) : _plnet_confi
     }
   }
 #endif
+#endif  // AIRSLAM_WITH_TENSORRT
 }
 
 bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float, 259, Eigen::Dynamic> &features,
@@ -65,6 +91,16 @@ bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float
   lines.clear();
   if(junctions) junctions->resize(259, 0);
   bool good_infer = false;
+#if AIRSLAM_WITH_KORNIA
+  if(_kornia){
+    good_infer = _kornia->Detect(image, features);
+    if(!good_infer){
+      std::cout << "Failed when extracting point features !" << std::endl;
+    }
+    return good_infer;
+  }
+#endif
+#if AIRSLAM_WITH_TENSORRT
 #if AIRSLAM_PLNET_SUPPORTED
   if(_use_plnet && _points_from_superpoint){
     // lines and junctions from PLNet (512x512), keypoints from SuperPoint at the image size
@@ -78,6 +114,7 @@ bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float
   {
     good_infer = _superpoint->infer(image, features, session);
   }
+#endif  // AIRSLAM_WITH_TENSORRT
 
   if(!good_infer){
     std::cout << "Failed when extracting point features !" << std::endl;
@@ -86,11 +123,14 @@ bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float
 }
 
 bool FeatureDetector::Detect(cv::Mat& image, Eigen::Matrix<float, 259, Eigen::Dynamic> &features, int session){
-  if(!_use_superpoint){
+  if(!_use_superpoint || _kornia){
     std::vector<Eigen::Vector4d> lines;
     return DetectKeyframeFeatures(image, features, lines, nullptr, session);
   }
-  const bool good_infer = _superpoint->infer(image, features, session);
+  bool good_infer = false;
+#if AIRSLAM_WITH_TENSORRT
+  good_infer = _superpoint->infer(image, features, session);
+#endif
   if(!good_infer){
     std::cout << "Failed when extracting point features !" << std::endl;
   }

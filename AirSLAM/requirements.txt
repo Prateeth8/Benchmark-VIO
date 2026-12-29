@@ -1,0 +1,22 @@
+# Python packages of the DISK + LightGlue front end and of the LaMAria runs
+# (run on a CUDA machine).
+#
+#   pip install -r requirements.txt
+#
+# pip installs the CUDA build of torch on Linux. No OpenCV here on purpose:
+# the Python code runs inside the AirSLAM process, which already holds the
+# system OpenCV (MAGSAC++ comes from there), and a second copy from a wheel
+# can clash with it.
+
+# --- front end (python/airslam_kornia, loaded by the C++ program) -------------
+torch>=2.1                      # GPU tensors, DISK / LightGlue inference
+kornia>=0.7.3                   # DISK detector, LightGlue matcher
+numpy>=1.24
+
+# --- runs and evaluation (lamaria/run_airslam.py) -----------------------------
+scipy>=1.10                     # rotations for the trajectory evaluation
+matplotlib>=3.7                 # trajectory plot
+pyyaml>=6.0                     # AirSLAM config files
+
+# --- building the C++ program -------------------------------------------------
+pybind11>=2.12                  # embedded interpreter (CMake config from pip)

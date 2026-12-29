@@ -1,0 +1,87 @@
+# AirSLAM on the LaMAria sequences (Aria glasses: two diverging gray cameras and an IMU) with the DISK + LightGlue
+# front end from kornia and MAGSAC++ outlier rejection. Used by lamaria/run_airslam.py, which fills in the image
+# size of the sequence. The camera file is written by the same script from the calibration.json of the sequence
+# (lamaria/calibration.py).
+
+frontend:
+  type: disk_lightglue        # tensorrt: the networks of AirSLAM (SuperPoint / PLNet, LightGlue)
+  device: auto                # auto, cuda, cuda:0, cpu
+  disk_weights: depth
+  max_keypoints: 1024
+  detection_window: 5
+  score_threshold: 0.0
+  border: 4
+  amp: 1                      # mixed precision for DISK on CUDA
+  lg_filter_threshold: 0.1
+  lg_depth_confidence: 0.95
+  lg_width_confidence: 0.99
+  magsac_px_threshold: 1.5    # MAGSAC++ on the matches of a frame to its keyframe (essential matrix)
+  magsac_confidence: 0.999
+  magsac_min_matches: 12
+
+# Read by the config loader, not used by the DISK front end (points only, no lines).
+plnet:
+  use_plnet: 0
+  use_superpoint: 1
+  max_keypoints: 1024
+  keypoint_threshold: 0.004
+  remove_borders: 4
+  subpixel: 1
+  native_points: 1
+  line_threshold: 0.75
+  line_length_threshold: 50
+
+point_matcher:
+  matcher: 2   # 0 lightglue (TensorRT), 1 superglue (TensorRT), 2 LightGlue for DISK (kornia) + MAGSAC++
+  image_width: 758
+  image_height: 572
+  onnx_file: "superpoint_lightglue.onnx"       # not used with matcher 2
+  engine_file: "superpoint_lightglue.engine"
+
+# The two cameras share only a strip of their views, so a frame has a few dozen stereo points at most (EuRoC: a few
+# hundred) and most map points are triangulated from the motion. Hence the two stereo thresholds below; the other
+# values are the ones of vo_euroc.yaml, with the match counts scaled to 1024 keypoints per image (EuRoC: 400).
+keyframe:
+  min_init_stereo_feature: 20   # stereo points needed to start the map
+  min_stereo_feature: 0         # stereo points needed for a keyframe (upstream: 10)
+  lost_handling: 1
+  lost_motion_prior: 1
+  weak_retry: 1
+  lost_num_match: 10
+  min_num_match: 30
+  max_num_match: 150
+  tracking_point_rate: 0.5
+  tracking_parallax_rate: 0.1
+
+optimization:
+  tracking:
+    mono_point: 12
+    stereo_point: 16
+    mono_line: 50
+    stereo_line: 75
+    rate: 0.5
+  backend:
+    mono_point: 50
+    stereo_point: 75
+    mono_line: 50
+    stereo_line: 75
+    rate: 0.5
+    window: 10
+    marginalization: 1
+    imu_refine: 1
+
+ros_publisher:
+  feature: 0
+  feature_topic: "/AirSLAM/feature"
+  frame_pose: 0
+  frame_pose_topic: "/AirSLAM/frame_pose"
+  frame_odometry_topic: "/AirSLAM/LatestOdometry"
+  keyframe: 0
+  keyframe_topic: "/AirSLAM/keyframe"
+  path_topic: "/AirSLAM/odometry"
+  map: 0
+  map_topic: "/AirSLAM/map"
+  mapline: 0
+  mapline_topic: "/AirSLAM/mapline"
+  reloc: 0
+  reloc_topic: "/AirSLAM/reloc"

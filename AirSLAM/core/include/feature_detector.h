@@ -1,9 +1,17 @@
 #ifndef FEATURE_DETECTOR_H_
 #define FEATURE_DETECTOR_H_
 
+#include <memory>
+#include <vector>
+#include <Eigen/Core>
+#include <opencv2/opencv.hpp>
+
+#include "build_options.h"
 #include "super_point.h"
 #include "plnet.h"
 #include "read_configs.h"
+
+class KorniaFrontend;
 
 class FeatureDetector{
 public:
@@ -38,9 +46,13 @@ private:
   bool _use_plnet;
   bool _use_superpoint;  // normal frames
   bool _points_from_superpoint = false;  // plnet.native_points with PLNet: keyframe keypoints from SuperPoint
+  // DISK from kornia (frontend.type: disk_lightglue): used for every frame when set
+  std::shared_ptr<KorniaFrontend> _kornia;
+#if AIRSLAM_WITH_TENSORRT
   SuperPointPtr _superpoint;
 #if AIRSLAM_PLNET_SUPPORTED
   PLNetPtr _plnet;
+#endif
 #endif
 };
 

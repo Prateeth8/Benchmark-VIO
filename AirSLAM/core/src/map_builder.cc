@@ -28,6 +28,8 @@ MapBuilder::MapBuilder(VisualOdometryConfigs& configs, PublisherPtr publisher): 
   _camera = std::shared_ptr<Camera>(new Camera(configs.camera_config_path));
   _preinteration_keyframe.SetNoiseAndWalk(_camera->GyrNoise(), _camera->AccNoise(), _camera->GyrWalk(), _camera->AccWalk());
   _point_matcher = std::shared_ptr<PointMatcher>(new PointMatcher(configs.point_matcher_config));
+  // the images are undistorted before the features are extracted
+  _point_matcher->SetCameraMatrix(_camera->Fx(), _camera->Fy(), _camera->Cx(), _camera->Cy());
   _feature_detector = std::shared_ptr<FeatureDetector>(new FeatureDetector(configs.plnet_config));
   _publisher = publisher ? publisher : std::make_shared<NullPublisher>();
   _map = std::shared_ptr<Map>(new Map(_configs.backend_optimization_config, _camera, _publisher));
@@ -119,7 +121,9 @@ void MapBuilder::ExtractFeatureThread(){
           good_stereo_point = frame->AddRightFeatures(right_features, right_lines, stereo_matches);
         }
 
-        if(good_stereo_point < 10){
+        GlobalStageTimes().Count("keyframe_candidates");
+        GlobalStageTimes().Count("keyframe_candidate_stereo_points", good_stereo_point);
+        if(good_stereo_point < _configs.keyframe_config.min_stereo_feature){
           _insert_next_keyframe = true;
           frame_type = FrameType::NormalFrame;
         }else{
@@ -135,7 +139,8 @@ void MapBuilder::ExtractFeatureThread(){
         std::cout << "Not enough stereo points to initialize!" << std::endl;
         continue;
       }else{
-        std::cout << "Initialization is done!" << std::endl;
+        std::cout << "Initialization is done! good_stereo_point = " << good_stereo_point << std::endl;
+        GlobalStageTimes().Count("init_stereo_points", good_stereo_point);
         _init = true;
       }
     }
@@ -191,6 +196,7 @@ void MapBuilder::TrackingThread(){
       _cv_prev = nullptr;
       _cv_last = frame;
       _last_keyimage = image_left_rect;
+      _frame_poses.push_back({timestamp, frame, Eigen::Matrix4d::Identity()});
 
       PublishFrame(frame, image_left_rect, frame_type, matches);
       continue;
@@ -237,6 +243,13 @@ void MapBuilder::TrackingThread(){
       InsertKeyframe(frame);
       _last_keyframe_tracking = frame;
       _last_keyimage = image_left_rect;
+    }
+
+    if(frame_type == FrameType::KeyFrame){
+      _frame_poses.push_back({timestamp, frame, Eigen::Matrix4d::Identity()});
+    }else{
+      const Eigen::Matrix4d T_keyframe_frame = ref_keyframe->GetPose().inverse() * frame->GetPose();
+      _frame_poses.push_back({timestamp, ref_keyframe, T_keyframe_frame});
     }
 
     {
@@ -669,6 +682,16 @@ void MapBuilder::SaveTrajectory(){
 
 void MapBuilder::SaveTrajectory(std::string file_path){
   _map->SaveKeyframeTrajectory(file_path);
+}
+
+void MapBuilder::SaveFrameTrajectory(const std::string& file_path){
+  std::vector<std::pair<double, Eigen::Matrix4d>> trajectory;
+  trajectory.reserve(_frame_poses.size());
+  for(const FramePoseRecord& record : _frame_poses){
+    const Eigen::Matrix4d pose = record.keyframe->GetPose() * record.T_keyframe_frame;
+    trajectory.emplace_back(record.time, pose);
+  }
+  SaveTumTrajectoryToFile(file_path, trajectory);
 }
 
 void MapBuilder::SaveStageTimes(const std::string& file_path){

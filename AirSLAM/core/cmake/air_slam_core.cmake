@@ -10,9 +10,40 @@ if(POLICY CMP0146)
 endif()
 list(APPEND CMAKE_MODULE_PATH ${AIR_SLAM_CORE_DIR}/cmake)
 
+# The front ends that are built. The including project can set other defaults before this file is included.
+#   AIRSLAM_WITH_TENSORRT  SuperPoint, PLNet, LightGlue and SuperGlue with TensorRT (needs TensorRT and CUDA)
+#   AIRSLAM_WITH_KORNIA    DISK + LightGlue from kornia in an embedded Python interpreter, MAGSAC++ from OpenCV
+#                          (needs Python with its development files, pybind11 and OpenCV >= 4.5)
+option(AIRSLAM_WITH_TENSORRT "Build the TensorRT networks of AirSLAM" ON)
+option(AIRSLAM_WITH_KORNIA "Build the DISK + LightGlue front end (kornia, embedded Python)" OFF)
+if(NOT AIRSLAM_WITH_TENSORRT AND NOT AIRSLAM_WITH_KORNIA)
+  message(FATAL_ERROR "AIRSLAM_WITH_TENSORRT and AIRSLAM_WITH_KORNIA are both OFF: no front end to build")
+endif()
+message(STATUS "AirSLAM front ends: TensorRT ${AIRSLAM_WITH_TENSORRT}, kornia ${AIRSLAM_WITH_KORNIA}")
+
 find_package(OpenCV 4.2 REQUIRED)
 find_package(Eigen3 REQUIRED)
-find_package(CUDA REQUIRED)
+if(AIRSLAM_WITH_TENSORRT)
+  find_package(CUDA REQUIRED)
+endif()
+if(AIRSLAM_WITH_KORNIA)
+  if(OpenCV_VERSION VERSION_LESS 4.5)
+    message(FATAL_ERROR "AIRSLAM_WITH_KORNIA needs OpenCV >= 4.5 for MAGSAC++ (cv::USAC_MAGSAC), found ${OpenCV_VERSION}")
+  endif()
+  # the interpreter of the active virtual environment decides the Python version
+  set(Python3_FIND_VIRTUALENV FIRST)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
+  if(NOT pybind11_DIR)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -m pybind11 --cmakedir
+      OUTPUT_VARIABLE AIRSLAM_PYBIND11_DIR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(AIRSLAM_PYBIND11_DIR)
+      set(pybind11_DIR ${AIRSLAM_PYBIND11_DIR})
+    endif()
+  endif()
+  set(PYBIND11_FINDPYTHON ON)
+  find_package(pybind11 CONFIG REQUIRED)
+  message(STATUS "AirSLAM kornia front end: Python ${Python3_VERSION} (${Python3_EXECUTABLE}), pybind11 ${pybind11_VERSION}")
+endif()
 find_package(yaml-cpp REQUIRED)
 find_package(Boost REQUIRED COMPONENTS serialization)
 find_package(G2O REQUIRED)
@@ -20,7 +51,9 @@ list(FILTER G2O_LIBRARIES EXCLUDE REGEX "NOTFOUND")   # optional g2o libraries t
 find_package(Gflags REQUIRED)
 find_package(Glog REQUIRED)
 
-add_subdirectory(${AIR_SLAM_CORE_DIR}/3rdparty/tensorrtbuffer ${CMAKE_CURRENT_BINARY_DIR}/tensorrtbuffer)
+if(AIRSLAM_WITH_TENSORRT)
+  add_subdirectory(${AIR_SLAM_CORE_DIR}/3rdparty/tensorrtbuffer ${CMAKE_CURRENT_BINARY_DIR}/tensorrtbuffer)
+endif()
 add_subdirectory(${AIR_SLAM_CORE_DIR}/3rdparty/DBoW2 ${CMAKE_CURRENT_BINARY_DIR}/DBoW2)
 
 set(AIR_SLAM_CORE_INCLUDE_DIRS
@@ -28,7 +61,6 @@ set(AIR_SLAM_CORE_INCLUDE_DIRS
   ${AIR_SLAM_CORE_DIR}/include
   ${OpenCV_INCLUDE_DIRS}
   ${EIGEN3_INCLUDE_DIRS}
-  ${CUDA_INCLUDE_DIRS}
   ${YAML_CPP_INCLUDE_DIR}
   ${Boost_INCLUDE_DIRS}
   ${G2O_INCLUDE_DIR}
@@ -49,11 +81,7 @@ set(AIR_SLAM_CORE_SOURCES
   g2o_optimization/g2o_optimization.cc
   bow/FSuperpoint.cc
   bow/database.cc
-  super_point.cpp
   feature_detector.cc
-  super_glue.cpp
-  light_glue.cpp
-  plnet.cpp
   utils.cc
   camera.cc
   imu.cc
@@ -71,26 +99,46 @@ set(AIR_SLAM_CORE_SOURCES
   debug.cc
   apps.cc
 )
+if(AIRSLAM_WITH_TENSORRT)
+  list(APPEND AIR_SLAM_CORE_SOURCES super_point.cpp super_glue.cpp light_glue.cpp plnet.cpp)
+endif()
+if(AIRSLAM_WITH_KORNIA)
+  list(APPEND AIR_SLAM_CORE_SOURCES kornia_frontend.cc)
+endif()
 list(TRANSFORM AIR_SLAM_CORE_SOURCES PREPEND ${AIR_SLAM_CORE_DIR}/src/)
 
 add_library(air_slam_core SHARED ${AIR_SLAM_CORE_SOURCES})
 target_compile_options(air_slam_core PRIVATE -w PUBLIC -Wno-deprecated-declarations)
 target_include_directories(air_slam_core PUBLIC ${AIR_SLAM_CORE_INCLUDE_DIRS})
 target_link_libraries(air_slam_core
-  nvinfer
-  nvonnxparser
-  nvinfer_plugin
   ${OpenCV_LIBRARIES}
-  ${CUDA_LIBRARIES}
   ${Boost_LIBRARIES}
   ${G2O_LIBRARIES}
   ${GFLAGS_LIBRARIES}
   ${GLOG_LIBRARIES}
   yaml-cpp
-  tensorrtbuffer
   DBoW2
 )
 
+if(AIRSLAM_WITH_TENSORRT)
+  target_compile_definitions(air_slam_core PUBLIC AIRSLAM_WITH_TENSORRT=1)
+  target_include_directories(air_slam_core PUBLIC ${CUDA_INCLUDE_DIRS})
+  target_link_libraries(air_slam_core nvinfer nvonnxparser nvinfer_plugin ${CUDA_LIBRARIES} tensorrtbuffer)
+else()
+  target_compile_definitions(air_slam_core PUBLIC AIRSLAM_WITH_TENSORRT=0)
+endif()
+
+if(AIRSLAM_WITH_KORNIA)
+  get_filename_component(AIR_SLAM_PYTHON_DIR "${AIR_SLAM_CORE_DIR}/../python" REALPATH)
+  target_compile_definitions(air_slam_core PUBLIC AIRSLAM_WITH_KORNIA=1
+    PRIVATE AIRSLAM_PYTHON_DIR="${AIR_SLAM_PYTHON_DIR}")
+  target_link_libraries(air_slam_core pybind11::embed)
+else()
+  target_compile_definitions(air_slam_core PUBLIC AIRSLAM_WITH_KORNIA=0)
+endif()
+
 # Feature detection test: test_feature <camera yaml> <image folder> <model folder> <output folder>
-add_executable(test_feature ${AIR_SLAM_CORE_DIR}/test/test_feature.cc)
-target_link_libraries(test_feature air_slam_core)
+if(AIRSLAM_WITH_TENSORRT)
+  add_executable(test_feature ${AIR_SLAM_CORE_DIR}/test/test_feature.cc)
+  target_link_libraries(test_feature air_slam_core)
+endif()

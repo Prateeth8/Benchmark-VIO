@@ -139,6 +139,37 @@ void Frame::AddLeftFeatures(Eigen::Matrix<float, 259, Eigen::Dynamic>& features_
 int Frame::AddRightFeatures(Eigen::Matrix<float, 259, Eigen::Dynamic>& features_right, 
     std::vector<Eigen::Vector4d>& lines_right, std::vector<cv::DMatch>& stereo_matches){
 
+  if(_camera->GeneralStereo()){
+    // The right image is not rectified (camera.h). The depth of a match comes from the triangulation of its two
+    // rays; matches whose rays do not meet are dropped. The point is stored at the position it would have in a
+    // rectified right image. Points only: lines have no stereo match in this mode.
+    int good_stereo_point = 0;
+    const int num_left = _features.cols();
+    const int num_right = features_right.cols();
+    for(cv::DMatch& match : stereo_matches){
+      const int idx_left = match.queryIdx;
+      const int idx_right = match.trainIdx;
+      if(idx_left < 0 || idx_left >= num_left || idx_right < 0 || idx_right >= num_right) continue;
+
+      const Eigen::Vector2d keypoint_left(_features(1, idx_left), _features(2, idx_left));
+      const Eigen::Vector2d keypoint_right(features_right(1, idx_right), features_right(2, idx_right));
+      double depth = -1;
+      if(!_camera->TriangulateGeneralStereo(keypoint_left, keypoint_right, depth)) continue;
+
+      const double u_right = keypoint_left(0) - _camera->BF() / depth;
+      if(u_right <= 0) continue;  // would leave the rectified right image: stays a point without depth
+      _u_right[idx_left] = u_right;
+      _depth[idx_left] = depth;
+      good_stereo_point++;
+    }
+
+    const size_t num_lines = _lines.size();
+    _lines_right.resize(num_lines);
+    _lines_right_valid.assign(num_lines, false);
+    line_left_to_right_match.assign(num_lines, -1);
+    return good_stereo_point;
+  }
+
   // filter matches from superglue
   std::vector<cv::DMatch> matches;
   double min_x_diff = _camera->MinXDiff();

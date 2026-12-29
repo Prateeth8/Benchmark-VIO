@@ -7,7 +7,58 @@
 
 #include "utils.h"
 
+// DISK + LightGlue from kornia (kornia_frontend.h) with MAGSAC++ outlier rejection, node "frontend" of the config:
+//   frontend:
+//     type: disk_lightglue     # "tensorrt" or no node: the networks of AirSLAM
+// Every other entry is optional. The defaults are the values of the DISK front end of Basalt-VIO-Kosha.
+struct KorniaFrontendConfig{
+  bool enabled = false;
+  std::string python_dir;            // folder of the package airslam_kornia; empty: $AIRSLAM_PYTHON_DIR, <AirSLAM>/python
+  std::string device = "auto";       // auto, cuda, cuda:0, cpu
+  std::string disk_weights = "depth";
+  int max_keypoints = 1024;
+  int detection_window = 5;          // non-maximum suppression window of DISK
+  float score_threshold = 0.0;
+  int border = 4;                    // keypoints closer than this to the image border are dropped
+  int amp = 1;                       // mixed precision for DISK on CUDA
+  float lg_filter_threshold = 0.1;
+  float lg_depth_confidence = 0.95;
+  float lg_width_confidence = 0.99;
+
+  // MAGSAC++ (essential matrix) on the matches of a frame to its keyframe
+  double magsac_px_threshold = 1.5;
+  double magsac_confidence = 0.999;
+  int magsac_min_matches = 12;       // with fewer matches no model is estimated and all of them are kept
+
+  void Load(const YAML::Node& node){
+    if(!node) return;
+    const std::string type = node["type"] ? node["type"].as<std::string>() : "tensorrt";
+    if(type != "tensorrt" && type != "disk_lightglue"){
+      std::cout << "frontend.type '" << type << "' is unknown (tensorrt, disk_lightglue)" << std::endl;
+      exit(1);
+    }
+    enabled = (type == "disk_lightglue");
+    if(node["python_dir"]) python_dir = node["python_dir"].as<std::string>();
+    if(node["device"]) device = node["device"].as<std::string>();
+    if(node["disk_weights"]) disk_weights = node["disk_weights"].as<std::string>();
+    if(node["max_keypoints"]) max_keypoints = node["max_keypoints"].as<int>();
+    if(node["detection_window"]) detection_window = node["detection_window"].as<int>();
+    if(node["score_threshold"]) score_threshold = node["score_threshold"].as<float>();
+    if(node["border"]) border = node["border"].as<int>();
+    if(node["amp"]) amp = node["amp"].as<int>();
+    if(node["lg_filter_threshold"]) lg_filter_threshold = node["lg_filter_threshold"].as<float>();
+    if(node["lg_depth_confidence"]) lg_depth_confidence = node["lg_depth_confidence"].as<float>();
+    if(node["lg_width_confidence"]) lg_width_confidence = node["lg_width_confidence"].as<float>();
+    if(node["magsac_px_threshold"]) magsac_px_threshold = node["magsac_px_threshold"].as<double>();
+    if(node["magsac_confidence"]) magsac_confidence = node["magsac_confidence"].as<double>();
+    if(node["magsac_min_matches"]) magsac_min_matches = node["magsac_min_matches"].as<int>();
+  }
+};
+
 struct PLNetConfig{
+  // enabled: DISK keypoints on every frame instead of SuperPoint / PLNet (points only, no lines and junctions)
+  KorniaFrontendConfig kornia;
+
   std::string superpoint_onnx;
   std::string superpoint_engine;
 
@@ -102,7 +153,8 @@ struct PointMatcherConfig {
     engine_file = point_matcher_node["engine_file"].as<std::string>();
   }
 
-  int matcher;
+  int matcher;   // 0 lightglue (TensorRT), 1 superglue (TensorRT), 2 LightGlue for DISK from kornia + MAGSAC++
+  KorniaFrontendConfig kornia;
   int image_width;
   int image_height;
   int dla_core;
@@ -146,12 +198,16 @@ struct KeyframeConfig {
     max_num_match = keyframe_node["max_num_match"].as<int>();
     tracking_point_rate = keyframe_node["tracking_point_rate"].as<float>();
     tracking_parallax_rate = keyframe_node["tracking_parallax_rate"].as<double>();
+    min_stereo_feature = keyframe_node["min_stereo_feature"] ? keyframe_node["min_stereo_feature"].as<int>() : 10;
     lost_handling = keyframe_node["lost_handling"] ? keyframe_node["lost_handling"].as<int>() : 1;
     lost_motion_prior = keyframe_node["lost_motion_prior"] ? keyframe_node["lost_motion_prior"].as<int>() : 1;
     weak_retry = keyframe_node["weak_retry"] ? keyframe_node["weak_retry"].as<int>() : 1;
   }
 
   int min_init_stereo_feature;
+  // A frame becomes a keyframe only with at least this many stereo points (upstream: 10). 0 for camera pairs with a
+  // small shared view, where most map points are triangulated from the motion.
+  int min_stereo_feature = 10;
   int lost_num_match;
   int min_num_match;
   int max_num_match;
@@ -236,6 +292,7 @@ struct VisualOdometryConfigs{
   std::string camera_config_path;
   std::string model_dir;
   std::string saving_dir;
+  int max_frames = 0;   // dataset runs: stop after this many images (0: all)
 
   PLNetConfig plnet_config;
   SuperPointConfig superpoint_config;
@@ -264,6 +321,16 @@ struct VisualOdometryConfigs{
     point_matcher_config.Load(file_node["point_matcher"]);
     point_matcher_config.onnx_file = ConcatenateFolderAndFileName(model_dir, point_matcher_config.onnx_file);
     point_matcher_config.engine_file = ConcatenateFolderAndFileName(model_dir, point_matcher_config.engine_file);
+
+    // one front end for detection and matching: DISK descriptors are matched by the LightGlue trained for them
+    KorniaFrontendConfig kornia_config;
+    kornia_config.Load(file_node["frontend"]);
+    if(kornia_config.enabled || point_matcher_config.matcher == 2){
+      kornia_config.enabled = true;
+      point_matcher_config.matcher = 2;
+    }
+    plnet_config.kornia = kornia_config;
+    point_matcher_config.kornia = kornia_config;
 
     keyframe_config.Load(file_node["keyframe"]);
     tracking_optimization_config.Load(file_node["optimization"]["tracking"]);

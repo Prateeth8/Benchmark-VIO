@@ -1,6 +1,9 @@
 #ifndef TENSORRT_SESSION_H_
 #define TENSORRT_SESSION_H_
 
+#include "build_options.h"
+#if AIRSLAM_WITH_TENSORRT
+
 #include <algorithm>
 #include <iostream>
 #include <memory>
@@ -134,4 +137,5 @@ class TensorRTSession {
   std::vector<void*> addresses_;
 };
 
+#endif  // AIRSLAM_WITH_TENSORRT
 #endif  // TENSORRT_SESSION_H_

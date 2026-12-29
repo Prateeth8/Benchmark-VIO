@@ -1,6 +1,9 @@
 #ifndef TENSORRT_COMPAT_H_
 #define TENSORRT_COMPAT_H_
 
+#include "build_options.h"
+#if AIRSLAM_WITH_TENSORRT
+
 #include <cstring>
 #include <string>
 #include <vector>
@@ -130,4 +133,5 @@ inline bool Execute(nvinfer1::IExecutionContext* context,
 
 }  // namespace tensorrt_compat
 
+#endif  // AIRSLAM_WITH_TENSORRT
 #endif  // TENSORRT_COMPAT_H_

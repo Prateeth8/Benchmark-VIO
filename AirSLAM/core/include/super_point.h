@@ -5,6 +5,9 @@
 #ifndef SUPER_POINT_H_
 #define SUPER_POINT_H_
 
+#include "build_options.h"
+#if AIRSLAM_WITH_TENSORRT
+
 #include <string>
 #include <memory>
 #include <Eigen/Core>
@@ -48,4 +51,5 @@ private:
 
 typedef std::shared_ptr<SuperPoint> SuperPointPtr;
 
+#endif  // AIRSLAM_WITH_TENSORRT
 #endif //SUPER_POINT_H_

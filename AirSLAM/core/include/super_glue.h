@@ -5,6 +5,9 @@
 #ifndef SUPER_GLUE_H_
 #define SUPER_GLUE_H_
 
+#include "build_options.h"
+#if AIRSLAM_WITH_TENSORRT
+
 #include <string>
 #include <memory>
 #include <NvInfer.h>
@@ -74,4 +77,5 @@ private:
 
 typedef std::shared_ptr<SuperGlue> SuperGluePtr;
 
+#endif  // AIRSLAM_WITH_TENSORRT
 #endif //SUPER_GLUE_H_

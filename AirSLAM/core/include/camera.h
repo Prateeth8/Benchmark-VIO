@@ -53,6 +53,18 @@ public:
   bool BackProjectMono(const Eigen::Vector2d& keypoint, Eigen::Vector3d& output);
   bool BackProjectStereo(const Eigen::Vector3d& keypoint, Eigen::Vector3d& output);
 
+  // General stereo pair (camera file: stereo_model 1, with distortion_type 0). The right camera is used as it is
+  // mounted, it is not rectified to the left one: the two cameras can point in different directions and share only
+  // a part of their views (Aria: 75 degrees apart). The left image is the image of the system. A stereo match gives
+  // the depth of its point by triangulation with the calibrated extrinsics, and the frame stores it as the position
+  // the point would have in a rectified right image, u_left - BF() / depth, with BF() = fx * baseline. The map and
+  // the optimization then work as with a rectified pair.
+  bool GeneralStereo() const { return _general_stereo; }
+  // keypoints in pixels of the left and of the right image; depth along the optical axis of the left camera.
+  // false: the two rays do not meet, or the depth is outside [depth_lower_thr, depth_upper_thr]
+  bool TriangulateGeneralStereo(const Eigen::Vector2d& keypoint_left, const Eigen::Vector2d& keypoint_right, 
+      double& depth) const;
+
   template<typename T> bool Project(Eigen::Matrix<T, 2, 1>& point2d, Eigen::Matrix<T, 3, 1>& point3d) const{
     if(point3d(2) <= static_cast<T>(0)) return false;
 
@@ -154,6 +166,14 @@ private:
   Eigen::Matrix4d _Tbc, _Tcb;
   double _gyr_noise, _acc_noise, _gyr_walk, _acc_walk;
   double _imu_frequency;
+
+  // general stereo pair, used while frames are built (not saved with the map)
+  bool _general_stereo = false;
+  double _stereo_epipolar_thr = 0.005;  // |b0' E b1| on unit bearings, as in Basalt
+  Eigen::Matrix3d _K1_inv = Eigen::Matrix3d::Identity();
+  Eigen::Matrix3d _R01 = Eigen::Matrix3d::Identity();  // x_cam0 = _R01 * x_cam1 + _t01
+  Eigen::Vector3d _t01 = Eigen::Vector3d::Zero();
+  Eigen::Matrix3d _E01 = Eigen::Matrix3d::Zero();      // b0' * _E01 * b1 = 0
 };
 
 typedef std::shared_ptr<Camera> CameraPtr;
