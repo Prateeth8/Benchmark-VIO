@@ -24,6 +24,7 @@
 #include <opencv2/opencv.hpp>
 
 #include "kimera-vio/backend/VioBackend-definitions.h"
+#include "kimera-vio/frontend/ExternalTracks.h"
 #include "kimera-vio/frontend/StereoFrame.h"
 #include "kimera-vio/frontend/StereoImuSyncPacket.h"
 #include "kimera-vio/frontend/StereoMatcher.h"
@@ -168,6 +169,11 @@ class StereoVisionImuFrontend : public VisionImuFrontend {
 
   // Set of functionalities for stereo matching
   StereoMatcher stereo_matcher_;
+
+  // Feature tracks computed outside of Kimera (--external_tracks_dir). If
+  // set, they replace feature detection, optical-flow tracking and sparse
+  // stereo matching.
+  ExternalTracks::UniquePtr external_tracks_;
 
   // This is not const as for debugging we want to redirect the image save path
   // where we like

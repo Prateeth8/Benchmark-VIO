@@ -31,3 +31,8 @@
 *.pyc
 
 *compile_commands.json
+
+# Kosha additions: Python environment, setup log, bytecode
+/.venv/
+/setup.log
+__pycache__/

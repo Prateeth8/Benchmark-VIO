@@ -47,8 +47,17 @@ StereoVisionImuFrontend::StereoVisionImuFrontend(
       feature_detector_(nullptr),
       stereo_camera_(stereo_camera),
       stereo_matcher_(stereo_camera, frontend_params.stereo_matching_params_),
+      external_tracks_(nullptr),
       output_images_path_("./outputImages/") {
   CHECK(stereo_camera_);
+
+  if (ExternalTracks::Enabled()) {
+    external_tracks_ = std::make_unique<ExternalTracks>(
+        FLAGS_external_tracks_dir,
+        stereo_camera_,
+        frontend_params.stereo_matching_params_,
+        frontend_params.tracker_params_.max_feature_track_age_);
+  }
 
   feature_detector_ = std::make_unique<FeatureDetector>(
       frontend_params.feature_detector_params_);
@@ -256,13 +265,20 @@ void StereoVisionImuFrontend::processFirstStereoFrame(
       << "Keypoints already present in first frame: please do not extract"
          " keypoints manually";
 
-  // Perform feature detection.
-  CHECK(feature_detector_);
-  feature_detector_->featureDetection(left_frame, stereo_camera_->getR1());
+  if (external_tracks_) {
+    // Keypoints and their stereo matches come from the track file.
+    external_tracks_->fillLeftFrame(left_frame);
+    external_tracks_->updateAtKeyframe(left_frame);
+    external_tracks_->stereoReconstruction(stereoFrame_k_.get());
+  } else {
+    // Perform feature detection.
+    CHECK(feature_detector_);
+    feature_detector_->featureDetection(left_frame, stereo_camera_->getR1());
 
-  // Get 3D points via stereo.
-  VLOG(2) << "calling sparseStereoReconstruction \n";
-  stereo_matcher_.sparseStereoReconstruction(stereoFrame_k_.get());
+    // Get 3D points via stereo.
+    VLOG(2) << "calling sparseStereoReconstruction \n";
+    stereo_matcher_.sparseStereoReconstruction(stereoFrame_k_.get());
+  }
 
   // Prepare for next iteration.
   stereoFrame_km1_ = stereoFrame_k_;
@@ -303,17 +319,26 @@ StatusStereoMeasurementsPtr StereoVisionImuFrontend::processStereoFrame(
   // We need to use the frame to frame rotation.
   gtsam::Rot3 ref_frame_R_cur_frame =
       keyframe_R_ref_frame_.inverse().compose(keyframe_R_cur_frame);
-  tracker_->featureTracking(&stereoFrame_km1_->left_frame_,
-                            left_frame_k,
-                            ref_frame_R_cur_frame,
-                            frontend_params_.feature_detector_params_,
-                            stereo_camera_->getR1());
+  if (external_tracks_) {
+    // The track file associates the keypoints of this frame with the
+    // landmarks of the previous frames.
+    external_tracks_->fillLeftFrame(left_frame_k);
+  } else {
+    tracker_->featureTracking(&stereoFrame_km1_->left_frame_,
+                              left_frame_k,
+                              ref_frame_R_cur_frame,
+                              frontend_params_.feature_detector_params_,
+                              stereo_camera_->getR1());
+  }
 
   // feature tracking failed for all points, move on to the next frame
   if (left_frame_k->keypoints_.size() == 0) {
     VLOG(2)
         << "feature tracking failed for all points, moving to next frame \n";
-    feature_detector_->featureDetection(left_frame_k, stereo_camera_->getR1());
+    if (!external_tracks_) {
+      feature_detector_->featureDetection(left_frame_k,
+                                          stereo_camera_->getR1());
+    }
     stereoFrame_km1_ = stereoFrame_k_;
     stereoFrame_k_.reset();
     ++frame_count_;
@@ -322,7 +347,9 @@ StatusStereoMeasurementsPtr StereoVisionImuFrontend::processStereoFrame(
         std::make_pair(tracker_status_summary_, smart_stereo_measurements));
   }
 
-  if (feature_tracks) {
+  // With external tracks the keypoints do not refer to the images Kimera
+  // loads (see ExternalTracks.h), so there is nothing to draw.
+  if (feature_tracks && !external_tracks_) {
     // TODO(Toni): these feature tracks are not outlier rejected...
     // TODO(Toni): this image should already be computed and inside the
     // display_queue
@@ -361,7 +388,11 @@ StatusStereoMeasurementsPtr StereoVisionImuFrontend::processStereoFrame(
       // STEREO geometric outlier rejection
       // get 3D points via stereo
       start_time = utils::Timer::tic();
-      stereo_matcher_.sparseStereoReconstruction(stereoFrame_k_.get());
+      if (external_tracks_) {
+        external_tracks_->stereoReconstruction(stereoFrame_k_.get());
+      } else {
+        stereo_matcher_.sparseStereoReconstruction(stereoFrame_k_.get());
+      }
       sparse_stereo_time = utils::Timer::toc(start_time).count();
 
       TrackingStatusPose status_pose_stereo;
@@ -418,22 +449,33 @@ StatusStereoMeasurementsPtr StereoVisionImuFrontend::processStereoFrame(
     // Perform feature detection (note: this must be after RANSAC,
     // since if we discard more features, we need to extract more)
     CHECK(feature_detector_);
-    feature_detector_->featureDetection(left_frame_k, stereo_camera_->getR1());
+    if (external_tracks_) {
+      // New points are already in the track file of this frame.
+      external_tracks_->updateAtKeyframe(left_frame_k);
+    } else {
+      feature_detector_->featureDetection(left_frame_k,
+                                          stereo_camera_->getR1());
+    }
 
     // Get 3D points via stereo, including newly extracted
     // (this might be only for the visualization).
     start_time = utils::Timer::tic();
-    stereo_matcher_.sparseStereoReconstruction(stereoFrame_k_.get());
+    if (external_tracks_) {
+      external_tracks_->stereoReconstruction(stereoFrame_k_.get());
+    } else {
+      stereo_matcher_.sparseStereoReconstruction(stereoFrame_k_.get());
+    }
     sparse_stereo_time += utils::Timer::toc(start_time).count();
 
     // Log images if needed.
-    if (logger_ &&
+    if (logger_ && !external_tracks_ &&
         (FLAGS_visualize_frontend_images || FLAGS_save_frontend_images)) {
       if (FLAGS_log_feature_tracks) sendFeatureTracksToLogger();
       if (FLAGS_log_mono_tracking_images) sendStereoMatchesToLogger();
       if (FLAGS_log_stereo_matching_images) sendMonoTrackingToLogger();
     }
-    if (display_queue_ && FLAGS_visualize_feature_tracks) {
+    if (display_queue_ && FLAGS_visualize_feature_tracks &&
+        !external_tracks_) {
       displayImage(stereoFrame_k_->timestamp_,
                    "feature_tracks",
                    tracker_->getTrackerImage(stereoFrame_lkf_->left_frame_,

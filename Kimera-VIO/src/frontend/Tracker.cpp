@@ -13,6 +13,8 @@
 #include <functional>  // for less<>
 #include <map>         // for map<>
 #include <memory>      // for shared_ptr<>
+#include <opencv2/calib3d.hpp>
+#include <opencv2/core/version.hpp>
 #include <opencv2/features2d/features2d.hpp>
 #include <opencv2/imgproc/imgproc.hpp>
 #include <opengv/absolute_pose/methods.hpp>
@@ -31,7 +33,113 @@ DEFINE_bool(visualize_feature_predictions,
             "Visualizes feature tracks and predicted keypoints given rotation "
             "from IMU.");
 
+DEFINE_bool(mono_ransac_magsac,
+            false,
+            "Estimate the relative pose between keyframes (2D-2D geometric "
+            "verification of the tracker) with a MAGSAC++ essential matrix "
+            "(OpenCV USAC_MAGSAC) instead of OpenGV's 5-point / 2-point "
+            "RANSAC.");
+DEFINE_double(mono_ransac_magsac_threshold_px,
+              1.5,
+              "Inlier threshold of --mono_ransac_magsac [px].");
+DEFINE_double(mono_ransac_magsac_confidence,
+              0.999,
+              "Confidence of --mono_ransac_magsac.");
+
 namespace VIO {
+
+namespace {
+
+// Relative pose from an essential matrix estimated with MAGSAC++ on the
+// bearing vectors of matched keypoints. `inliers` holds indices into the
+// bearing vectors. The translation has unit norm (as OpenGV's 5-point).
+bool magsacRelativePose(const BearingVectors& f_ref,
+                        const BearingVectors& f_cur,
+                        const double& focal_px,
+                        gtsam::Pose3* ref_Pose_cur,
+                        std::vector<int>* inliers) {
+  CHECK_NOTNULL(ref_Pose_cur);
+  CHECK_NOTNULL(inliers)->clear();
+  CHECK_EQ(f_ref.size(), f_cur.size());
+#if (CV_VERSION_MAJOR > 4) || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 5)
+  // Normalized image coordinates; points at 90 degrees or more from the
+  // optical axis have none.
+  std::vector<cv::Point2d> x_ref, x_cur;
+  std::vector<int> index;
+  x_ref.reserve(f_ref.size());
+  x_cur.reserve(f_ref.size());
+  index.reserve(f_ref.size());
+  for (size_t i = 0u; i < f_ref.size(); ++i) {
+    if (f_ref[i](2) > 1e-3 && f_cur[i](2) > 1e-3) {
+      x_ref.push_back(
+          cv::Point2d(f_ref[i](0) / f_ref[i](2), f_ref[i](1) / f_ref[i](2)));
+      x_cur.push_back(
+          cv::Point2d(f_cur[i](0) / f_cur[i](2), f_cur[i](1) / f_cur[i](2)));
+      index.push_back(static_cast<int>(i));
+    }
+  }
+  static constexpr size_t kMinNrPoints = 8u;
+  if (x_ref.size() < kMinNrPoints) return false;
+
+  const cv::Mat K = cv::Mat::eye(3, 3, CV_64F);
+  cv::Mat E, mask;
+  try {
+    // Same random samples on every run, so that results are repeatable.
+    cv::setRNGSeed(0);
+    E = cv::findEssentialMat(x_ref,
+                             x_cur,
+                             K,
+                             cv::USAC_MAGSAC,
+                             FLAGS_mono_ransac_magsac_confidence,
+                             FLAGS_mono_ransac_magsac_threshold_px / focal_px,
+                             mask);
+  } catch (const cv::Exception& e) {
+    LOG(WARNING) << "MAGSAC++ essential matrix failed: " << e.what();
+    return false;
+  }
+  if (E.rows < 3 || E.cols != 3 || mask.total() != index.size()) return false;
+  if (E.rows > 3) E = E.rowRange(0, 3).clone();
+  if (E.type() != CV_64F) E.convertTo(E, CV_64F);
+  if (mask.type() != CV_8U) mask.convertTo(mask, CV_8U);
+  mask = mask.reshape(1, static_cast<int>(mask.total()));
+
+  for (size_t i = 0u; i < index.size(); ++i) {
+    if (mask.at<uchar>(static_cast<int>(i)) != 0) inliers->push_back(index[i]);
+  }
+  if (inliers->empty()) return false;
+
+  // x_cur ~ R * x_ref + t. recoverPose drops far points from its mask, so it
+  // works on a copy: the inliers are those of the essential matrix.
+  cv::Mat R, t;
+  cv::Mat pose_mask = mask.clone();
+  try {
+    cv::recoverPose(E, x_ref, x_cur, K, R, t, pose_mask);
+  } catch (const cv::Exception& e) {
+    LOG(WARNING) << "recoverPose failed: " << e.what();
+    inliers->clear();
+    return false;
+  }
+  if (R.type() != CV_64F) R.convertTo(R, CV_64F);
+  if (t.type() != CV_64F) t.convertTo(t, CV_64F);
+  gtsam::Matrix3 cur_R_ref;
+  gtsam::Vector3 cur_t_ref;
+  for (int r = 0; r < 3; ++r) {
+    cur_t_ref(r) = t.at<double>(r);
+    for (int c = 0; c < 3; ++c) cur_R_ref(r, c) = R.at<double>(r, c);
+  }
+  const gtsam::Matrix3 ref_R_cur = cur_R_ref.transpose();
+  const gtsam::Vector3 ref_t_cur = -(ref_R_cur * cur_t_ref);
+  *ref_Pose_cur = gtsam::Pose3(gtsam::Rot3(ref_R_cur), gtsam::Point3(ref_t_cur));
+  return true;
+#else
+  LOG(FATAL) << "--mono_ransac_magsac needs OpenCV >= 4.5 (USAC_MAGSAC); "
+                "this build uses OpenCV "
+             << CV_VERSION << ".";
+  return false;
+#endif
+}
+
+}  // namespace
 
 std::vector<int> remapOpenGvInliersToKimera(
     const std::vector<int>& ogv_inliers,
@@ -238,6 +346,33 @@ TrackingStatusPose Tracker::geometricOutlierRejection2d2d(
     CHECK_LT(it.second, cur_bearings.size());
     const auto& cur_bearing = cur_bearings.at(it.second);
     f_cur.push_back(cur_bearing);
+  }
+
+  if (FLAGS_mono_ransac_magsac) {
+    //! MAGSAC++ essential matrix instead of OpenGV's RANSAC.
+    const CameraParams& cam_params = camera_->getCamParams();
+    const double focal_px =
+        0.5 * (cam_params.intrinsics_.at(0) + cam_params.intrinsics_.at(1));
+    gtsam::Pose3 best_pose = gtsam::Pose3();
+    if (!magsacRelativePose(f_ref, f_cur, focal_px, &best_pose, inliers)) {
+      return std::make_pair(TrackingStatus::INVALID, gtsam::Pose3());
+    }
+    const TrackingStatus status =
+        inliers->size() <
+                static_cast<size_t>(tracker_params_.minNrMonoInliers_)
+            ? TrackingStatus::FEW_MATCHES
+            : TrackingStatus::VALID;
+    debug_info_.nrMonoPutatives_ = f_ref.size();
+    debug_info_.nrMonoInliers_ = inliers->size();
+    debug_info_.monoRansacIters_ = 0;
+    VLOG(5) << "2D2D tracking (MAGSAC++):\n"
+            << "- Tracking Status: " << TrackerStatusSummary::asString(status)
+            << '\n'
+            << "- Total Correspondences: " << f_ref.size() << '\n'
+            << "\t- # inliers: " << inliers->size() << '\n'
+            << "- Best pose: \n"
+            << best_pose;
+    return std::make_pair(status, best_pose);
   }
 
   //! Setup adapter.
