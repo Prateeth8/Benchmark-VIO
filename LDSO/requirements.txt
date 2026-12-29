@@ -1,0 +1,23 @@
+# Python dependencies of the LDSO-Kosha pipeline (run on a CUDA machine).
+#
+#   bash scripts/setup_pod.sh      creates the environment and installs these
+#
+# RunPod PyTorch images ship a CUDA build of torch; the environment made by
+# setup_pod.sh sees it (--system-site-packages), so torch is not downloaded
+# again. On a bare image install the CUDA wheel first, e.g.
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+#
+# Nothing here is compiled: GTSAM comes as a wheel.
+
+torch>=2.1                      # DISK / LightGlue inference
+kornia>=0.7.3                   # DISK detector, LightGlue matcher
+opencv-python-headless>=4.8     # MAGSAC++ (cv2.USAC_MAGSAC), PnP RANSAC, image I/O
+gtsam>=4.2                      # IMU preintegration, projection and between factors,
+                                # fixed-lag smoothers (iSAM2 / Levenberg-Marquardt).
+                                # 4.2 and 4.3 both work (kosha_ldso/gtsam_compat.py);
+                                # 4.2 needs numpy < 2
+numpy>=1.24
+scipy>=1.10                     # rotations
+matplotlib>=3.7                 # trajectory plot
+tqdm>=4.66
+pytest>=7                       # the CPU-only tests in tests/
