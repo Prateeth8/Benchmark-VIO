@@ -45,8 +45,9 @@ JOBS="${JOBS:-$(( CPUS > 8 ? 8 : CPUS ))}"
 if [ "$STAGE" = all ]; then
   echo "==> 1/4 system packages"
   export DEBIAN_FRONTEND=noninteractive
-  $SUDO apt-get update
-  $SUDO apt-get install -y --no-install-recommends \
+  # Another setup may hold the apt lock (several modules on one pod): wait for it.
+  $SUDO apt-get -o DPkg::Lock::Timeout=600 update
+  $SUDO apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends \
     ca-certificates git build-essential cmake pkg-config \
     libeigen3-dev libopencv-dev \
     python3 python3-venv python3-dev python3-pip
