@@ -15,11 +15,13 @@
 #
 # Environment variables:
 #   VENV       Python environment          (default <repo>/okvis2/.venv)
-#   DEPS_DIR   sources of the four libraries and the build folder
-#              (default /workspace/prateeth/benchmark-vio-build/okvis2, so that
-#              they survive a pod restart; without /workspace:
-#              <repo>/../benchmark-vio-build/okvis2). <repo>/okvis2/build and
-#              <repo>/okvis2/external/<library> are links into it.
+#   DEPS_DIR   holds the build folder (default
+#              /workspace/prateeth/benchmark-vio-build/okvis2, so that it
+#              survives a pod restart; without /workspace:
+#              <repo>/../benchmark-vio-build/okvis2). <repo>/okvis2/build is a
+#              link to it. The sources of the four libraries go to
+#              <repo>/okvis2/external/<library>: git cannot create a
+#              repository on the /workspace network volume.
 #   JOBS       parallel compile jobs       (default: usable CPUs, at most 8)
 #
 # Note: RunPod wipes /root when a pod restarts. Clone the repository again and
@@ -88,12 +90,12 @@ if not torch.cuda.is_available():
     print("WARNING: torch does not see a GPU; the front end would run on the CPU (slow)")
 PYEOF
 
-echo "==> 3/4 libraries built with OKVIS2 (in $DEPS_DIR)"
-mkdir -p "$DEPS_DIR/external"
+echo "==> 3/4 libraries built with OKVIS2 (sources in $OKVIS/external)"
 
 fetch_at() {  # <name> <commit> <url> [<fallback url>]: sources of one library at a commit
-  local name="$1" commit="$2" dir="$DEPS_DIR/external/$1" url
+  local name="$1" commit="$2" dir="$OKVIS/external/$1" url
   shift 2
+  if [ -L "$dir" ]; then rm "$dir"; fi
   if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" != "$commit" ]; then
     local ok=0
     for url in "$@"; do
@@ -111,10 +113,6 @@ fetch_at() {  # <name> <commit> <url> [<fallback url>]: sources of one library a
     [ "$ok" = 1 ] || { echo "could not fetch $name at $commit" >&2; exit 1; }
     git -C "$dir" submodule update --init --recursive --depth 1
   fi
-  # OKVIS2 expects the sources in okvis2/external/<name>
-  local link="$OKVIS/external/$name"
-  if [ -L "$link" ]; then rm "$link"; elif [ -d "$link" ]; then rmdir "$link"; fi
-  ln -s "$dir" "$link"
 }
 
 # The commits are those of the submodules of ethz-mrl/okvis2 at b348162.
