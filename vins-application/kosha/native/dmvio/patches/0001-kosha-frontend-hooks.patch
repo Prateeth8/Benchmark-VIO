@@ -1,0 +1,177 @@
+diff --git a/src/dso/FullSystem/FullSystem.cpp b/src/dso/FullSystem/FullSystem.cpp
+index 1c39900..945bb47 100644
+--- a/src/dso/FullSystem/FullSystem.cpp
++++ b/src/dso/FullSystem/FullSystem.cpp
+@@ -59,6 +59,9 @@
+ #include "util/TimeMeasurement.h"
+ #include "GTSAMIntegration/ExtUtils.h"
+ 
++#include <stdexcept>
++#include "kosha_dmvio_hooks.h"
++
+ using dmvio::GravityInitializer;
+ 
+ namespace dso
+@@ -314,6 +317,8 @@ std::pair<Vec4, bool> FullSystem::trackNewCoarse(FrameHessian* fh, Sophus::SE3 *
+ 
+     // Seems to contain poses reference_to_newframe.
+     std::vector<SE3,Eigen::aligned_allocator<SE3>> lastF_2_fh_tries;
++    int koshaNumTries = 0; // The first koshaNumTries entries come from koshaHooks.
++    int koshaWinner = -1;  // Index of the entry that was taken.
+ 
+     if(referenceToFrameHint)
+     {
+@@ -406,6 +411,22 @@ std::pair<Vec4, bool> FullSystem::trackNewCoarse(FrameHessian* fh, Sophus::SE3 *
+                 lastF_2_fh_tries.clear();
+                 lastF_2_fh_tries.push_back(SE3());
+             }
++            else if(koshaHooks)
++            {
++                // Start poses from the MAGSAC++ essential matrix of the image pair (slast, fh). They are tried
++                // before the constant motion model; all poses above stay in the list.
++                std::vector<kosha_dmvio::MotionHypothesis> koshaHyps;
++                koshaHooks->motionHypotheses(slast->incoming_id, fh->shell->incoming_id,
++                                             slast_2_sprelast.translation().norm(), koshaHyps);
++                for(size_t k = 0; k < koshaHyps.size(); k++)
++                {
++                    const kosha_dmvio::MotionHypothesis& hyp = koshaHyps[k];
++                    SE3 slast_2_fh(Sophus::Quaterniond(hyp.q[3], hyp.q[0], hyp.q[1], hyp.q[2]),
++                                   Vec3(hyp.t[0], hyp.t[1], hyp.t[2]));
++                    lastF_2_fh_tries.insert(lastF_2_fh_tries.begin() + k, slast_2_fh * lastF_2_slast);
++                }
++                koshaNumTries = (int) koshaHyps.size();
++            }
+         }
+     }
+ 
+@@ -470,6 +491,7 @@ std::pair<Vec4, bool> FullSystem::trackNewCoarse(FrameHessian* fh, Sophus::SE3 *
+ 			aff_g2l = aff_g2l_this;
+ 			lastF_2_fh = lastF_2_fh_this;
+ 			haveOneGood = true;
++			koshaWinner = (int) i;
+ 		}
+ 
+ 		// take over achieved res (always).
+@@ -499,10 +521,24 @@ std::pair<Vec4, bool> FullSystem::trackNewCoarse(FrameHessian* fh, Sophus::SE3 *
+         {
+             std::cout << "TRACKING FAILED ENTIRELY, NO HOPE TO RECOVER" << std::endl;
+ 		    std::cerr << "TRACKING FAILED ENTIRELY, NO HOPE TO RECOVER" << std::endl;
++		    if(koshaHooks)
++            {
++                // The runner catches this and writes the trajectory up to the previous frame.
++                fh->shell->poseValid = false;
++                throw std::runtime_error("DM-VIO: tracking failed entirely");
++            }
+ 		    exit(1);
+         }
+ 	}
+ 
++	if(koshaHooks)
++    {
++        koshaHooks->coarseTracked++;
++        if(referenceToFrameHint) koshaHooks->coarseWithImuHint++;
++        if(koshaNumTries > 0) koshaHooks->priorOffered++;
++        if(koshaWinner >= 0 && koshaWinner < koshaNumTries) koshaHooks->priorWon++;
++    }
++
+ 	lastCoarseRMSE = achievedRes;
+ 
+ 	// no lock required, as fh is not used anywhere yet.
+@@ -1642,7 +1678,38 @@ void FullSystem::makeNewTraces(FrameHessian* newFrame, float* gtDepth)
+     dmvio::TimeMeasurement timeMeasurement("makeNewTraces");
+ 	pixelSelector->allowFast = true;
+ 	//int numPointsTotal = makePixelStatus(newFrame->dI, selectionMap, wG[0], hG[0], setting_desiredDensity);
+-	int numPointsTotal = pixelSelector->makeMaps(newFrame, selectionMap,setting_desiredImmatureDensity);
++	int numPointsTotal = 0;
++	if(koshaHooks && koshaHooks->candidates != kosha_dmvio::CANDIDATES_GRADIENT)
++	{
++		// Candidate pixels at the positions of the external tracks of this image (see kosha_dmvio_hooks.h).
++		const int koshaId = newFrame->shell->incoming_id;
++		koshaHooks->keyframes++;
++		if(koshaHooks->candidates == kosha_dmvio::CANDIDATES_TRACKS_GRADIENT)
++		{
++			// The pixel selector fills up to the wanted density (at least a quarter of it).
++			float koshaRest = setting_desiredImmatureDensity - koshaHooks->expectedTrackCandidates(koshaId);
++			if(koshaRest < 0.25f*setting_desiredImmatureDensity) koshaRest = 0.25f*setting_desiredImmatureDensity;
++			int koshaGradient = pixelSelector->makeMaps(newFrame, selectionMap, koshaRest);
++			koshaHooks->gradientPixels += koshaGradient;
++			numPointsTotal = koshaGradient + koshaHooks->markCandidates(koshaId, newFrame->absSquaredGrad[0], wG[0], hG[0], selectionMap);
++		}
++		else
++		{
++			for(int i=0;i<wG[0]*hG[0];i++) selectionMap[i] = 0;
++			numPointsTotal = koshaHooks->markCandidates(koshaId, newFrame->absSquaredGrad[0], wG[0], hG[0], selectionMap);
++			if(numPointsTotal < koshaHooks->minTrackPoints)
++			{
++				// Too few tracks in this image: use the pixel selector for this keyframe (counted).
++				koshaHooks->keyframesFallback++;
++				numPointsTotal = pixelSelector->makeMaps(newFrame, selectionMap,setting_desiredImmatureDensity);
++				koshaHooks->gradientPixels += numPointsTotal;
++			}
++		}
++	}
++	else
++	{
++		numPointsTotal = pixelSelector->makeMaps(newFrame, selectionMap,setting_desiredImmatureDensity);
++	}
+ 
+ 	newFrame->pointHessians.reserve(numPointsTotal*1.2f);
+ 	//fh->pointHessiansInactive.reserve(numPointsTotal*1.2f);
+diff --git a/src/dso/FullSystem/FullSystem.h b/src/dso/FullSystem/FullSystem.h
+index d6ed4af..468b228 100644
+--- a/src/dso/FullSystem/FullSystem.h
++++ b/src/dso/FullSystem/FullSystem.h
+@@ -47,6 +47,12 @@
+ #include <math.h>
+ #include "IMUInitialization/GravityInitializer.h"
+ 
++namespace kosha_dmvio
++{
++struct Hooks;   // kosha/native/dmvio/kosha_dmvio_hooks.h
++struct Access;  // kosha/native/dmvio/kosha_dmvio.cpp (reads the trajectory)
++}
++
+ namespace dso
+ {
+ namespace IOWrap
+@@ -168,6 +174,10 @@ public:
+ 	void setGammaFunction(float* BInv);
+     void setOriginalCalib(const VecXf &originalCalib, int originalW, int originalH);
+ 
++	// Candidate pixels and start poses from external tracks (0: unmodified DM-VIO).
++	kosha_dmvio::Hooks* koshaHooks = 0;
++	friend struct kosha_dmvio::Access;
++
+ private:
+ 
+     dmvio::IMUIntegration imuIntegration;
+diff --git a/src/util/SettingsUtil.h b/src/util/SettingsUtil.h
+index 9ddf4ca..8a2fdc9 100644
+--- a/src/util/SettingsUtil.h
++++ b/src/util/SettingsUtil.h
+@@ -27,7 +27,25 @@
+ #include <iostream>
+ #include <functional>
+ #include <assert.h>
++#ifdef KOSHA_NO_PANGOLIN
++// Built without Pangolin (no display): this stands in for pangolin::Var, which
++// is only used to show settings in the GUI.
++#include <string>
++namespace pangolin
++{
++template<typename T> class Var
++{
++public:
++    Var(const std::string&, const T& value, bool) : value(value) {}
++    Var(const std::string&, const T& value, double, double) : value(value) {}
++    const T& Get() const { return value; }
++private:
++    T value;
++};
++}
++#else
+ #include <pangolin/var/var.h>
++#endif
+ 
+ // This file contains utils for settings.
+ // Most settings should be in (potentially nested) settings classes which.

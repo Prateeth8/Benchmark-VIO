@@ -1,0 +1,6 @@
+build-essential
+cmake
+git
+ca-certificates
+libopencv-dev
+libeigen3-dev

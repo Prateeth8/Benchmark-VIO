@@ -1,0 +1,279 @@
+diff --git a/include/rovio/FeatureManager.hpp b/include/rovio/FeatureManager.hpp
+index 2fe0917..687a5f1 100644
+--- a/include/rovio/FeatureManager.hpp
++++ b/include/rovio/FeatureManager.hpp
+@@ -51,6 +51,7 @@ template<int nLevels,int patchSize, int nCam>
+ class FeatureManager{
+  public:
+   int idx_;  /**<Feature ID.*/
++  int trackId_;  /**<Kosha: id of the external track this feature is bound to (-1: none).*/
+ 
+   FeatureCoordinates log_previous_;
+   FeatureCoordinates log_prediction_;
+@@ -70,6 +71,7 @@ class FeatureManager{
+    */
+   FeatureManager(){
+     idx_ = -1;
++    trackId_ = -1;
+     mpCoordinates_ = nullptr;
+     mpDistance_ = nullptr;
+     mpStatistics_ = nullptr;
+@@ -93,6 +95,7 @@ class FeatureManager{
+ 
+   FeatureManager& operator= (const FeatureManager &other){
+     idx_ = other.idx_;
++    trackId_ = other.trackId_;
+     log_previous_ = other.log_previous_;
+     log_prediction_ = other.log_prediction_;
+     *mpStatistics_ = *other.mpStatistics_;
+@@ -221,6 +224,7 @@ class FeatureSetManager{
+     int newInd = -1;
+     if(getFreeIndex(newInd)){
+       features_[newInd].idx_ = maxIdx_++;
++      features_[newInd].trackId_ = -1;
+       isValid_[newInd] = true;
+     } else {
+       std::cout << "Feature Manager: maximal number of feature reached" << std::endl;
+diff --git a/include/rovio/ImgUpdate.hpp b/include/rovio/ImgUpdate.hpp
+index 084cf4b..c613924 100644
+--- a/include/rovio/ImgUpdate.hpp
++++ b/include/rovio/ImgUpdate.hpp
+@@ -61,6 +61,15 @@ class ImgInnovation: public LWF::State<LWF::VectorElement<2>>{
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+ 
++/** \brief Kosha: one record of an external feature track (DISK + LightGlue + MAGSAC++ front end).
++ */
++struct ExtTrack{
++  int id_;    /**<Track id, one landmark across images and cameras.*/
++  float x_;   /**<Pixel coordinates in the image of the camera whose list holds the record.*/
++  float y_;
++  int age_;   /**<Number of earlier images in which the track id was present (0: first seen in this image).*/
++};
++
+ /** \brief Class, holding the image pyramids of the different cameras.
+  *
+  *  @tparam STATE - Filter State
+@@ -76,6 +85,7 @@ class ImgUpdateMeasAuxiliary: public LWF::AuxiliaryBase<ImgUpdateMeasAuxiliary<S
+     imgTime_ = t;
+     for(int i=0;i<STATE::nCam_;i++){
+       isValidPyr_[i] = false;
++      extTracks_[i].clear();
+     }
+   }
+   bool areAllValid(){
+@@ -87,6 +97,7 @@ class ImgUpdateMeasAuxiliary: public LWF::AuxiliaryBase<ImgUpdateMeasAuxiliary<S
+   ImagePyramid<STATE::nLevels_> pyr_[STATE::nCam_];
+   bool isValidPyr_[STATE::nCam_];
+   double imgTime_;
++  std::vector<ExtTrack> extTracks_[STATE::nCam_];  /**<Kosha: external track records of this image, per camera.*/
+ };
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -230,6 +241,14 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+   double discriminativeSamplingDistance_; /**<Sampling distance for checking discriminativity of patch (if <= 0.0 no check is performed).*/
+   double discriminativeSamplingGain_; /**<Gain for threshold above which the samples must lie (if <= 1.0 the patchRejectionTh is used).*/
+ 
++  // Kosha: external tracks. Set by the runner, not read from the info file.
++  bool useExtTracks_;       /**<If true, detection and patch alignment are replaced by the track records of the image measurement (needs useDirectMethod_ == false).*/
++  int extMinTrackAge_;      /**<A track must have been present in this many earlier images before a feature is created from it.*/
++  long extNumBound_;        /**<Features created from a track record.*/
++  long extNumReleased_;     /**<Features released because their track id was absent from an image.*/
++  long extNumMeas_;         /**<Track records handed to the filter as pixel measurements.*/
++  long extNumOutlier_;      /**<Of those, rejected by the Mahalanobis gate.*/
++
+ 
+   // Temporary
+   mutable PixelOutputCT pixelOutputCT_;
+@@ -309,6 +328,12 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+     alignmentGaussianWeightingSigma_ = 2.0;
+     discriminativeSamplingDistance_ = 0.0;
+     discriminativeSamplingGain_ = 0.0;
++    useExtTracks_ = false;
++    extMinTrackAge_ = 0;
++    extNumBound_ = 0;
++    extNumReleased_ = 0;
++    extNumMeas_ = 0;
++    extNumOutlier_ = 0;
+     doubleRegister_.registerDiagonalMatrix("initCovFeature",initCovFeature_);
+     doubleRegister_.registerScalar("initDepth",initDepth_);
+     doubleRegister_.registerScalar("startDetectionTh",startDetectionTh_);
+@@ -395,6 +420,56 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+     transformFeatureOutputCT_.mpMultiCamera_ = mpMultiCamera;
+   }
+ 
++  /** \brief Kosha: record of track trackId in camera camID of the image measurement, nullptr if absent.
++   */
++  const ExtTrack* findExtTrack(const mtMeas& meas, const int camID, const int trackId) const{
++    const std::vector<ExtTrack>& tracks = meas.aux().extTracks_[camID];
++    for(size_t k=0;k<tracks.size();k++){
++      if(tracks[k].id_ == trackId) return &tracks[k];
++    }
++    return nullptr;
++  }
++
++  /** \brief Kosha: true if track trackId has a record in some camera of the image measurement.
++   */
++  bool isExtTrackVisible(const mtMeas& meas, const int trackId) const{
++    for(int i=0;i<mtState::nCam_;i++){
++      if(findExtTrack(meas,i,trackId) != nullptr) return true;
++    }
++    return false;
++  }
++
++  /** \brief Kosha: true if a valid feature of the filter state is bound to track trackId.
++   */
++  bool isExtTrackBound(const mtFilterState& filterState, const int trackId) const{
++    for(unsigned int i=0;i<mtState::nMax_;i++){
++      if(filterState.fsm_.isValid_[i] && filterState.fsm_.features_[i].trackId_ == trackId) return true;
++    }
++    return false;
++  }
++
++  /** \brief Kosha: sets alignedCoordinates_ to the record of track trackId in camera camID.
++   *
++   *  Takes the place of the patch alignment. predicted supplies the camera pointer and the camera ID.
++   *  @return false if the track has no record in that camera.
++   */
++  bool setExtAlignedCoordinates(const mtMeas& meas, const int camID, const int trackId, const FeatureCoordinates& predicted) const{
++    const ExtTrack* track = findExtTrack(meas,camID,trackId);
++    if(track == nullptr) return false;
++    alignedCoordinates_ = predicted;
++    alignedCoordinates_.set_c(cv::Point2f(track->x_,track->y_),false);
++    return true;
++  }
++
++  /** \brief Kosha: the in-frame test of a predicted feature position.
++   *
++   *  With external tracks no patch is read at the predicted position, so it only has to project into the camera.
++   */
++  bool isPredictionUsable(const ImagePyramid<mtState::nLevels_>& pyr, const FeatureCoordinates& c) const{
++    if(useExtTracks_) return c.isInFront() && c.com_c();
++    return mlpTemp1_.isMultilevelPatchInFrame(pyr,c,startLevel_,false);
++  }
++
+   /** \brief Sets the innovation term.
+    *
+    *  \note If \ref useDirectMethod_ is set true, the innovation term is based directly on pixel intensity errors.
+@@ -587,7 +662,7 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+     assert(filterState.t_ == meas.aux().imgTime_);
+     for(int i=0;i<mtState::nCam_;i++){
+       if(doFrameVisualisation_){
+-        cvtColor(meas.aux().pyr_[i].imgs_[0], filterState.img_[i], CV_GRAY2RGB);
++        cv::cvtColor(meas.aux().pyr_[i].imgs_[0], filterState.img_[i], cv::COLOR_GRAY2RGB);
+       }
+     }
+     filterState.imgTime_ = filterState.t_;
+@@ -657,6 +732,12 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+     state.updateMultiCameraExtrinsics(mpMultiCamera_);
+ 
+     while(ID < mtState::nMax_ && foundValidMeasurement == false){
++      // Kosha: a track never resumes, so a feature whose track id is absent from this image is released at once.
++      if(useExtTracks_ && activeCamCounter==0 && filterState.fsm_.isValid_[ID] && !isExtTrackVisible(meas,filterState.fsm_.features_[ID].trackId_)){
++        filterState.fsm_.isValid_[ID] = false;
++        filterState.resetFeatureCovariance(ID,Eigen::Matrix3d::Identity());
++        extNumReleased_++;
++      }
+       if(filterState.fsm_.isValid_[ID]){
+         // Data handling stuff
+         FeatureManager<mtState::nLevels_,mtState::patchSize_,mtState::nCam_>& f = filterState.fsm_.features_[ID];
+@@ -689,7 +770,7 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+         if(verbose_) std::cout << "    Normal in camera frame: " << featureOutput_.c().get_nor().getVec().transpose() << std::endl;
+ 
+         // Check if feature in target frame
+-        if(!mlpTemp1_.isMultilevelPatchInFrame(filterState.prevPyr_[camID],featureOutput_.c(),startLevel_,false)){
++        if(!isPredictionUsable(filterState.prevPyr_[camID],featureOutput_.c())){
+           f.mpStatistics_->status_[activeCamID] = NOT_IN_FRAME;
+           if(verbose_) std::cout << "    NOT in frame" << std::endl;
+         } else {
+@@ -725,6 +806,17 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+               updnoiP_ = updnoiP_*updateNoiseInt_*noiseGainForOffCamera_;
+             }
+             foundValidMeasurement = true;
++          } else if(useExtTracks_){
++            // Kosha: the measured position is the pixel of the track record, no patch alignment.
++            if(setExtAlignedCoordinates(meas,activeCamID,f.trackId_,featureOutput_.c())){
++              if(doFrameVisualisation_) alignedCoordinates_.drawPoint(drawImg_, cv::Scalar(255,0,255));
++              state.aux().feaCoorMeas_[ID] = alignedCoordinates_;
++              extNumMeas_++;
++              foundValidMeasurement = true;
++            } else {
++              f.mpStatistics_->status_[activeCamID] = NOT_IN_FRAME;
++              if(verbose_) std::cout << "    No track record in this camera" << std::endl;
++            }
+           } else {
+             if(alignment_.align2DAdaptive(alignedCoordinates_,meas.aux().pyr_[activeCamID],*f.mpMultilevelPatch_,featureOutput_.c(),startLevel_,endLevel_,
+                                           alignConvergencePixelRange_,alignCoverageRatio_,alignMaxUniSample_)){
+@@ -824,7 +916,7 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+         filterState.mlpErrorLog_[ID] = alignment_.mlpError_;
+ 
+         if((filterState.mode_ == LWF::ModeIEKF && successfulUpdate_) || (filterState.mode_ == LWF::ModeEKF && !outlierDetection.isOutlier(0))){
+-          if(mlpTemp1_.isMultilevelPatchInFrame(meas.aux().pyr_[camID],featureOutput_.c(),startLevel_,false)){
++          if(isPredictionUsable(meas.aux().pyr_[camID],featureOutput_.c())){
+             f.mpStatistics_->status_[activeCamID] = TRACKED;
+             if(doFrameVisualisation_) mlpTemp1_.drawMultilevelPatchBorder(drawImg_,featureOutput_.c(),1.0,cv::Scalar(0,150+(activeCamID == camID)*105,0));
+           } else {
+@@ -838,6 +930,7 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+         } else {
+           f.mpStatistics_->status_[activeCamID] = FAILED_TRACKING;
+           if(outlierDetection.isOutlier(0)){
++            if(useExtTracks_) extNumOutlier_++;
+             if(doFrameVisualisation_){
+               mlpTemp1_.drawMultilevelPatchBorder(drawImg_,featureOutput_.c(),1.0,cv::Scalar(0,0,150+(activeCamID == camID)*105));
+               featureOutput_.c().drawText(drawImg_,"MD: " + std::to_string(outlierDetection.getMahalDistance(0)),cv::Scalar(0,0,150+(activeCamID == camID)*105));
+@@ -984,8 +1077,20 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+         if(verbose_) std::cout << "Adding keypoints" << std::endl;
+         const double t1 = (double) cv::getTickCount();
+         candidates_.clear();
+-        for(int l=endLevel_;l<=startLevel_;l++){
+-          meas.aux().pyr_[camID].detectFastCorners(candidates_,l,fastDetectionThreshold_, mpMultiCamera_->cameras_[camID].valid_radius_);
++        std::vector<int> extCandidateIds;
++        if(useExtTracks_){
++          // Kosha: the candidates are the track records of this camera that no feature is bound to (no FAST detection).
++          const std::vector<ExtTrack>& tracks = meas.aux().extTracks_[camID];
++          for(size_t k=0;k<tracks.size();k++){
++            if(tracks[k].age_ >= extMinTrackAge_ && !isExtTrackBound(filterState,tracks[k].id_)){
++              candidates_.push_back(FeatureCoordinates(cv::Point2f(tracks[k].x_,tracks[k].y_)));
++              extCandidateIds.push_back(tracks[k].id_);
++            }
++          }
++        } else {
++          for(int l=endLevel_;l<=startLevel_;l++){
++            meas.aux().pyr_[camID].detectFastCorners(candidates_,l,fastDetectionThreshold_, mpMultiCamera_->cameras_[camID].valid_radius_);
++          }
+         }
+         const double t2 = (double) cv::getTickCount();
+         if(verbose_) std::cout << "== Detected " << candidates_.size() << " on levels " << endLevel_ << "-" << startLevel_ << " (" << (t2-t1)/cv::getTickFrequency()*1000 << " ms)" << std::endl;
+@@ -996,6 +1101,16 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+         if(verbose_) std::cout << "== Got " << filterState.fsm_.getValidCount() << " after adding " << newSet.size() << " features in camera " << camID << " (" << (t3-t2)/cv::getTickFrequency()*1000 << " ms)" << std::endl;
+         for(auto it = newSet.begin();it != newSet.end();++it){
+           FeatureManager<mtState::nLevels_,mtState::patchSize_,mtState::nCam_>& f = filterState.fsm_.features_[*it];
++          if(useExtTracks_){
++            // Kosha: bind the feature to the track whose record it was created at (addBestCandidates copies the pixel unchanged).
++            for(size_t k=0;k<candidates_.size();k++){
++              if(candidates_[k].get_c().x == f.mpCoordinates_->get_c().x && candidates_[k].get_c().y == f.mpCoordinates_->get_c().y){
++                f.trackId_ = extCandidateIds[k];
++                extNumBound_++;
++                break;
++              }
++            }
++          }
+           f.mpStatistics_->resetStatistics(filterState.t_);
+           f.mpStatistics_->status_[camID] = TRACKED;
+           f.mpStatistics_->lastPatchUpdate_ = filterState.t_;
+@@ -1014,10 +1129,12 @@ ImgOutlierDetection<typename FILTERSTATE::mtState>,false>{
+             transformFeatureOutputCT_.setFeatureID(*it);
+             transformFeatureOutputCT_.setOutputCameraID(otherCam);
+             transformFeatureOutputCT_.transformState(filterState.state_,featureOutput_);
+-            if(alignment_.align2DAdaptive(alignedCoordinates_,meas.aux().pyr_[otherCam],*f.mpMultilevelPatch_,featureOutput_.c(),startLevel_,endLevel_,
++            // Kosha: with external tracks the stereo match is the record of the same track in the other camera.
++            if(useExtTracks_ ? setExtAlignedCoordinates(meas,otherCam,f.trackId_,featureOutput_.c())
++                             : alignment_.align2DAdaptive(alignedCoordinates_,meas.aux().pyr_[otherCam],*f.mpMultilevelPatch_,featureOutput_.c(),startLevel_,endLevel_,
+                                             alignConvergencePixelRange_,alignCoverageRatio_,alignMaxUniSample_)){
+-              bool valid = mlpTemp1_.isMultilevelPatchInFrame(meas.aux().pyr_[otherCam],alignedCoordinates_,startLevel_,false);
+-              if(valid && patchRejectionTh_ >= 0){
++              bool valid = useExtTracks_ || mlpTemp1_.isMultilevelPatchInFrame(meas.aux().pyr_[otherCam],alignedCoordinates_,startLevel_,false);
++              if(valid && !useExtTracks_ && patchRejectionTh_ >= 0){
+                 mlpTemp1_.extractMultilevelPatchFromImage(meas.aux().pyr_[otherCam],alignedCoordinates_,startLevel_,false);
+                 const float avgError = mlpTemp1_.computeAverageDifference(*f.mpMultilevelPatch_,endLevel_,startLevel_);
+                 if(avgError > patchRejectionTh_){

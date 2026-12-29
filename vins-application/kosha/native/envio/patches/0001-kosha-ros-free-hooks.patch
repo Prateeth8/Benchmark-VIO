@@ -1,0 +1,261 @@
+diff --git a/src/core/sl_iekf.cpp b/src/core/sl_iekf.cpp
+index 10e2aa5..6c6d75a 100644
+--- a/src/core/sl_iekf.cpp
++++ b/src/core/sl_iekf.cpp
+@@ -74,7 +74,7 @@ void sl_iekf::processMeasurement(const nesl::vision_meas& vis_meas) {
+         else {
+             cv::Mat img_y;
+             cv::resize(vis_meas.uimg_l(), img_y, cv::Size(wimg_y, himg_y),
+-                0, 0, CV_INTER_LINEAR);
++                0, 0, cv::INTER_LINEAR);
+             pyr_uimg.push_back(img_y);
+         }
+     }
+@@ -609,7 +609,7 @@ void sl_iekf::trackFeatures(std::vector<cv::Mat> pyr_uimg,
+             (uv1_h(1,0) > marg_size_) &&
+             (uv1_h(1,0) < pyr_uimg[0].rows - marg_size_) && 
+             (Z1 > 0) && (photo_map_[j].life_time_ < max_lifetime_) &&
+-            (abs(intensity_new - photo_map_[j].intensity_[0][idx_center_]) < max_diff_) &&
++            (std::fabs(intensity_new - photo_map_[j].intensity_[0][idx_center_]) < max_diff_) &&
+             (ncc_j > 0.80)) {
+ 
+             // project on right camera
+@@ -1003,6 +1003,7 @@ void sl_iekf::validateCovMtx(const Eigen::MatrixXd& P_mtx,
+   }
+ }
+ 
++#ifndef KOSHA_NO_ROS
+ void sl_iekf::registerPub(ros::NodeHandle &n) {
+     pub_state_ = n.advertise<nav_msgs::Odometry>
+         ("/envio_nesl/odom", 1000);
+@@ -1211,6 +1212,7 @@ void sl_iekf::publishPoseAndMap(const std_msgs::Header& header,
+     pub_match1_.publish(img_r_msg);
+ 
+ }
++#endif  // KOSHA_NO_ROS
+ 
+ 
+ void sl_iekf::sampleDeltaEnsembles(std::vector<V6d>& delta_T0,
+diff --git a/src/core/sl_iekf.h b/src/core/sl_iekf.h
+index b06dfab..1ae1ddc 100644
+--- a/src/core/sl_iekf.h
++++ b/src/core/sl_iekf.h
+@@ -28,11 +28,13 @@
+ 
+ #include <ros/ros.h>
+ #include <sensor_msgs/Imu.h>
++#ifndef KOSHA_NO_ROS
+ #include <nav_msgs/Odometry.h>
+ #include <nav_msgs/Path.h>
+ #include <sensor_msgs/PointCloud2.h>
+ #include <sensor_msgs/point_cloud2_iterator.h>
+ #include <tf/transform_broadcaster.h>
++#endif
+ #include <cv_bridge/cv_bridge.h>
+ 
+ #include "../utils/define.h"
+@@ -40,6 +42,10 @@
+ #include "../utils/utils.h"
+ #include "vision_meas.h"
+ 
++// kosha: the ROS-free runner (kosha/native/envio/src) drives the filter from
++// track files through this class.
++namespace kosha_envio { class TrackBackend; }
++
+ namespace nesl {
+ 
+ class sl_iekf {
+@@ -50,10 +56,12 @@ class sl_iekf {
+ 
+     void LoadParameters(ros::NodeHandle &n);
+ 
++#ifndef KOSHA_NO_ROS
+     void registerPub(ros::NodeHandle &n);
+ 
+     void publishPoseAndMap(const std_msgs::Header& header,
+         const cv::Mat& uimg_l, const cv::Mat& uimg_r);
++#endif
+ 
+     void propagate(const sensor_msgs::ImuConstPtr& imu_msg,
+         const double& dt);
+@@ -108,6 +116,8 @@ class sl_iekf {
+     M3d Rvi_;
+ 
+  private:
++    friend class ::kosha_envio::TrackBackend;
++
+     // Filter state
+     M5d Xi_;
+     M4d T0_;
+@@ -123,6 +133,8 @@ class sl_iekf {
+         std::vector<std::vector<double>> intensity_; // pyramidal intensities
+ 
+         V3d pg_f_;  // global feature position
++
++        int id_ = -1;  // kosha: track id of the front end (-1: none)
+     };
+     // Contained in the filter state
+     std::vector<photometric_map> photo_map_;
+@@ -252,12 +264,14 @@ class sl_iekf {
+         const std::vector<Eigen::VectorXd>& Z_en, const int& jth,
+         double& dI_x, double& dI_y);
+ 
++#ifndef KOSHA_NO_ROS
+     ros::Publisher pub_state_;
+     ros::Publisher pub_path_;
+     ros::Publisher pub_tracking_points_;
+     ros::Publisher pub_marg_points_;
+     ros::Publisher pub_match0_, pub_match1_;
+     nav_msgs::Path path_;
++#endif
+ 
+     void TwoViewTriangulation(const cv::Point2f& pt0,
+         const cv::Point2f& pt1, const M3d& K0_inv, const M3d& K1_inv,
+diff --git a/src/core/vision_meas.cpp b/src/core/vision_meas.cpp
+index b88966d..bdf6fbb 100644
+--- a/src/core/vision_meas.cpp
++++ b/src/core/vision_meas.cpp
+@@ -30,6 +30,7 @@ int vision_meas::nx_ = 0;
+ int vision_meas::ny_ = 0;
+ int vision_meas::raw_wimg_ = 0;
+ int vision_meas::raw_himg_ = 0;
++int vision_meas::kosha_stereo_warp_ = 0;
+ 
+ double vision_meas::min_depth_ = 0;
+ double vision_meas::max_depth_ = 0;
+@@ -224,9 +225,9 @@ void vision_meas::processStereoImage(
+         img_r, sensor_msgs::image_encodings::MONO8)->image;
+ 
+     cv::remap(dimg_l, uimg_l_, undistort_map1_left_,
+-        undistort_map2_left_, CV_INTER_LINEAR);
++        undistort_map2_left_, cv::INTER_LINEAR);
+     cv::remap(dimg_r, uimg_r_, undistort_map1_right_,
+-        undistort_map2_right_, CV_INTER_LINEAR);
++        undistort_map2_right_, cv::INTER_LINEAR);
+ 
+     // Compute edge map
+     cv::Mat dx_uimg_l, dy_uimg_l;
+@@ -277,25 +278,88 @@ void vision_meas::processStereoImage(
+     bool use_lk = true;
+     std::vector<uchar> status_stereo;
+     std::vector<double> d_l, d_r;
++    // kosha: right positions in the image the matcher ran on (the pixel
++    // distance to the left position is the parallax test further down)
++    std::vector<cv::Point2f> u_r_lk;
+     if (use_lk) {
+ 
+         // LK tracker
+         std::vector<float> err_static;
++        // kosha: with kosha_stereo_warp_ the right image is resampled with
++        // the homography of the plane at infinity, H_rl = Kr R_rl Kl^-1, so
++        // that a distant point has the same pixel position in both images
++        // and LK only has to find the displacement caused by the baseline.
++        cv::Mat uimg_r_lk = uimg_r_;
++        M3d H_rl = M3d::Identity();
++        if (kosha_stereo_warp_) {
++            H_rl = Kr_ * T_rl_.block<3,3>(0,0) * Kl_inv_;
++            cv::Mat cv_H_rl;
++            cv::eigen2cv(H_rl, cv_H_rl);
++            cv::warpPerspective(uimg_r_, uimg_r_lk, cv_H_rl, uimg_l_.size(),
++                cv::INTER_LINEAR | cv::WARP_INVERSE_MAP);
++        }
+         cv::calcOpticalFlowPyrLK(
+-            uimg_l_, uimg_r_, u_l, u_r, status_stereo, err_static,
++            uimg_l_, uimg_r_lk, u_l, u_r, status_stereo, err_static,
+             cv::Size(21,21), 3,
+             cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS,
+             20, 0.02));
+ 
++        u_r_lk = u_r;
++        if (kosha_stereo_warp_) {
++            // back to pixel positions of the real right image
++            for (size_t j = 0; j < u_r.size(); j++) {
++                V3d x_r = H_rl * V3d(u_r[j].x, u_r[j].y, 1.0);
++                if (x_r(2) > 1e-6) {
++                    u_r[j] = cv::Point2f(x_r(0)/x_r(2), x_r(1)/x_r(2));
++                }
++                else {
++                    // the left pixel looks away from the right camera
++                    u_r[j] = cv::Point2f(-1.f, -1.f);
++                    status_stereo[j] = 0;
++                }
++            }
++        }
++
+         // Do ransac
+         std::vector<uchar> status_ransac;
+-        if (u_r.size() > 20) {
++        if (kosha_stereo_warp_) {
++            // kosha: most left pixels are outside the shared view here, so
++            // the model is fitted to the pairs LK accepted, not to all pairs
++            std::vector<cv::Point2f> s_l, s_r;
++            std::vector<size_t> s_idx;
++            for (size_t j = 0; j < u_l.size(); j++) {
++                if (status_stereo[j] && IsFov(u_r[j])) {
++                    s_l.push_back(u_l[j]);
++                    s_r.push_back(u_r[j]);
++                    s_idx.push_back(j);
++                }
++            }
++            std::vector<uchar> s_mask;
++            if (s_l.size() > 20) {
++                cv::findFundamentalMat(s_l, s_r, cv::FM_RANSAC,
++                    ransac_thr_, 0.99, s_mask);
++            }
++            else {
++                s_mask.assign(s_l.size(), 1);
++            }
++            status_ransac.assign(u_l.size(), 0);
++            if (s_mask.size() == s_l.size()) {
++                for (size_t k = 0; k < s_idx.size(); k++) {
++                    status_ransac[s_idx[k]] = s_mask[k];
++                }
++            }
++        }
++        else if (u_r.size() > 20) {
+             cv::findFundamentalMat(u_l, u_r, cv::FM_RANSAC,
+                 ransac_thr_, 0.99, status_ransac);
+         }
+         else {
+             for (int i = 0; i < u_l.size(); i++) status_ransac.push_back(1);
+         }
++        // kosha: no model found leaves the mask empty
++        if (status_ransac.size() != u_l.size()) {
++            status_ransac.assign(u_l.size(), 0);
++        }
+ 
+         for (int j = 0; j < u_l.size(); j ++) {
+             status_stereo[j] = status_stereo[j] && status_ransac[j] &&
+@@ -311,13 +375,14 @@ void vision_meas::processStereoImage(
+     else {
+         epipolarLineSearch(u_l, u_r, d_l, d_r, status_stereo);
+     }
++    if (u_r_lk.size() != u_r.size()) u_r_lk = u_r;
+ 
+     // Pack features
+     for (int i = 0; i < status_stereo.size(); i++) {
+         if (status_stereo[i] && IsFov(u_r[i])) {
+ 
+-            double parallax_x = u_l[i].x - u_r[i].x;
+-            double parallax_y = u_l[i].y - u_r[i].y;
++            double parallax_x = u_l[i].x - u_r_lk[i].x;
++            double parallax_y = u_l[i].y - u_r_lk[i].y;
+             double parallax = sqrt(parallax_x*parallax_x
+                 + parallax_y*parallax_y);
+ 
+diff --git a/src/core/vision_meas.h b/src/core/vision_meas.h
+index 318b641..7b4d03e 100644
+--- a/src/core/vision_meas.h
++++ b/src/core/vision_meas.h
+@@ -77,6 +77,11 @@ class vision_meas {
+ 
+     inline const M4d& T_rl() const { return T_rl_; }
+ 
++    // kosha: 1 = match left to right on a right image that is first rotated
++    // into the orientation of the left camera (for cameras whose optical
++    // axes are far from parallel). 0 = upstream behaviour.
++    static int kosha_stereo_warp_;
++
+ 
+  private:
+     // ROS header

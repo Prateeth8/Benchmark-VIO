@@ -1,0 +1,8 @@
+build-essential
+cmake
+git
+pkg-config
+libeigen3-dev
+libopencv-dev
+libboost-dev
+libyaml-cpp-dev

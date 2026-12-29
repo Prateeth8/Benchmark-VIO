@@ -1,0 +1,846 @@
+diff --git a/Thirdparty/DBoW2/DBoW2/FORB.cpp b/Thirdparty/DBoW2/DBoW2/FORB.cpp
+index 1f1990c..b78c2d1 100644
+--- a/Thirdparty/DBoW2/DBoW2/FORB.cpp
++++ b/Thirdparty/DBoW2/DBoW2/FORB.cpp
+@@ -13,7 +13,7 @@
+ #include <vector>
+ #include <string>
+ #include <sstream>
+-#include <stdint-gcc.h>
++#include <cstdint>
+ 
+ #include "FORB.h"
+ 
+diff --git a/include/Frame.h b/include/Frame.h
+index a6a8032..ca5d8f4 100644
+--- a/include/Frame.h
++++ b/include/Frame.h
+@@ -57,6 +57,13 @@ public:
+     // Constructor for Monocular cameras.
+     Frame(const cv::Mat &imGray, const double &timeStamp, ORBextractor* extractor,ORBVocabulary* voc, cv::Mat &K, cv::Mat &distCoef, const float &bf, const float &thDepth);
+ 
++    // kosha: constructor for external tracks. The keypoints are the camera-0 track
++    // records of one image (undistorted pixels, level 0); there are no descriptors.
++    Frame(const std::vector<cv::KeyPoint> &vKeys, const std::vector<int> &vTrackIds, const cv::Size &imSize, const double &timeStamp, ORBextractor* extractor, ORBVocabulary* voc, cv::Mat &K, cv::Mat &distCoef, const float &bf, const float &thDepth);
++
++    // kosha: index of the keypoint with this track id, -1 if the frame does not hold it.
++    int TrackIndex(const int &nTrackId) const;
++
+     // Extract ORB on the image. 0 for left image and 1 for right image.
+     void ExtractORB(int flag, const cv::Mat &im);
+ 
+@@ -142,6 +149,11 @@ public:
+     std::vector<float> mvuRight;
+     std::vector<float> mvDepth;
+ 
++    // kosha: front-end track id of each keypoint (empty with the ORB front end) and
++    // the pairs (track id, keypoint index) sorted by id.
++    std::vector<int> mvTrackIds;
++    std::vector<std::pair<int,int> > mvTrackIndex;
++
+     // Bag of Words Vector structures.
+     DBoW2::BowVector mBowVec;
+     DBoW2::FeatureVector mFeatVec;
+diff --git a/include/KeyFrame.h b/include/KeyFrame.h
+index 67f4348..bc841b3 100644
+--- a/include/KeyFrame.h
++++ b/include/KeyFrame.h
+@@ -202,6 +202,12 @@ protected:
+     // MapPoints associated to keypoints
+     std::vector<MapPoint*> mvpMapPoints;
+ 
++    // kosha: front-end track ids of the keypoints, copied from the Frame
++    // (written in the constructor only)
++    std::vector<int> mvTrackIds;
++    std::vector<std::pair<int,int> > mvTrackIndex;
++    int TrackIndex(const int &nTrackId) const;
++
+     // BoW
+     KeyFrameDatabase* mpKeyFrameDB;
+     ORBVocabulary* mpORBvocabulary;
+diff --git a/include/LocalMapping.h b/include/LocalMapping.h
+index 1361a57..13b4340 100644
+--- a/include/LocalMapping.h
++++ b/include/LocalMapping.h
+@@ -81,6 +81,10 @@ protected:
+     void MapPointCulling();
+     void SearchInNeighbors();
+ 
++    // kosha: triangulation candidates and fusion by front-end track id (KoshaTracks.cc)
++    void KoshaSearchForTriangulation(KeyFrame* pKF1, KeyFrame* pKF2, std::vector<std::pair<size_t,size_t> > &vMatchedPairs);
++    int KoshaFuse(KeyFrame* pKF, const std::vector<MapPoint*> &vpMapPoints);
++
+     void KeyFrameCulling();
+ 
+     cv::Mat ComputeF12(KeyFrame* &pKF1, KeyFrame* &pKF2);
+diff --git a/include/LoopClosing.h b/include/LoopClosing.h
+index 7eb0416..c3adf13 100644
+--- a/include/LoopClosing.h
++++ b/include/LoopClosing.h
+@@ -47,7 +47,7 @@ public:
+ 
+     typedef pair<set<KeyFrame*>,int> ConsistentGroup;    
+     typedef map<KeyFrame*,g2o::Sim3,std::less<KeyFrame*>,
+-        Eigen::aligned_allocator<std::pair<const KeyFrame*, g2o::Sim3> > > KeyFrameAndPose;
++        Eigen::aligned_allocator<std::pair<KeyFrame* const, g2o::Sim3> > > KeyFrameAndPose;
+ 
+ public:
+ 
+diff --git a/include/Map.h b/include/Map.h
+index a75339f..710fae9 100644
+--- a/include/Map.h
++++ b/include/Map.h
+@@ -24,6 +24,7 @@
+ #include "MapPoint.h"
+ #include "KeyFrame.h"
+ #include <set>
++#include <map>
+ 
+ #include <mutex>
+ 
+@@ -59,6 +60,10 @@ public:
+ 
+     void clear();
+ 
++    // kosha: the live MapPoint of a front-end track id, NULL if there is none.
++    // AddMapPoint enters a point with mnTrackId>=0, EraseMapPoint removes it.
++    MapPoint* GetTrackPoint(const int &nTrackId);
++
+     vector<KeyFrame*> mvpKeyFrameOrigins;
+ 
+     std::mutex mMutexMapUpdate;
+@@ -69,6 +74,7 @@ public:
+ protected:
+     std::set<MapPoint*> mspMapPoints;
+     std::set<KeyFrame*> mspKeyFrames;
++    std::map<int,MapPoint*> mTrackPoints;
+ 
+     std::vector<MapPoint*> mvpReferenceMapPoints;
+ 
+diff --git a/include/MapPoint.h b/include/MapPoint.h
+index f26893d..2423084 100644
+--- a/include/MapPoint.h
++++ b/include/MapPoint.h
+@@ -84,6 +84,10 @@ public:
+ public:
+     long unsigned int mnId;
+     static long unsigned int nNextId;
++
++    // kosha: front-end track id this point was triangulated from (-1: none).
++    // It is set before Map::AddMapPoint, which registers the point under the id.
++    int mnTrackId = -1;
+     long int mnFirstKFid;
+     long int mnFirstFrame;
+     int nObs;
+diff --git a/include/ORBextractor.h b/include/ORBextractor.h
+index 66e8e7a..268148a 100644
+--- a/include/ORBextractor.h
++++ b/include/ORBextractor.h
+@@ -23,7 +23,7 @@
+ 
+ #include <vector>
+ #include <list>
+-#include <opencv/cv.h>
++#include <opencv2/opencv.hpp>
+ 
+ 
+ namespace ORB_SLAM2
+diff --git a/include/PnPsolver.h b/include/PnPsolver.h
+index f92544f..120f842 100644
+--- a/include/PnPsolver.h
++++ b/include/PnPsolver.h
+@@ -52,6 +52,7 @@
+ #define PNPSOLVER_H
+ 
+ #include <opencv2/core/core.hpp>
++#include <opencv2/core/core_c.h>
+ #include "MapPoint.h"
+ #include "Frame.h"
+ 
+diff --git a/include/System.h b/include/System.h
+index b377b45..8149dcb 100644
+--- a/include/System.h
++++ b/include/System.h
+@@ -27,20 +27,18 @@
+ #include<opencv2/core/core.hpp>
+ 
+ #include "Tracking.h"
+-#include "FrameDrawer.h"
+-#include "MapDrawer.h"
+ #include "Map.h"
+ #include "LocalMapping.h"
+ #include "LoopClosing.h"
+ #include "KeyFrameDatabase.h"
+ #include "ORBVocabulary.h"
+-#include "Viewer.h"
+ 
+ namespace ORB_SLAM2
+ {
+ 
+ class Viewer;
+ class FrameDrawer;
++class MapDrawer;
+ class Map;
+ class Tracking;
+ class LocalMapping;
+@@ -77,6 +75,16 @@ public:
+     // Returns the camera pose (empty if tracking fails).
+     cv::Mat TrackMonocular(const cv::Mat &im, const double &timestamp);
+ 
++    // kosha: process one image given as track records: keypoints (undistorted
++    // pixels) and one front-end track id per keypoint (KoshaTracks.cc).
++    cv::Mat TrackMonocularTracks(const std::vector<cv::KeyPoint> &vKeys, const std::vector<int> &vTrackIds, const cv::Size &imSize, const double &timestamp);
++
++    // kosha: access for the offline runner
++    Tracking* GetTracker(){ return mpTracker; }
++    LocalMapping* GetLocalMapper(){ return mpLocalMapper; }
++    LoopClosing* GetLoopCloser(){ return mpLoopCloser; }
++    Map* GetMap(){ return mpMap; }
++
+     // This stops local mapping thread (map building) and performs only camera tracking.
+     void ActivateLocalizationMode();
+     // This resumes local mapping thread and performs SLAM again.
+diff --git a/include/Tracking.h b/include/Tracking.h
+index 5aaa93e..321bb58 100644
+--- a/include/Tracking.h
++++ b/include/Tracking.h
+@@ -25,8 +25,6 @@
+ #include<opencv2/core/core.hpp>
+ #include<opencv2/features2d/features2d.hpp>
+ 
+-#include"Viewer.h"
+-#include"FrameDrawer.h"
+ #include"Map.h"
+ #include"LocalMapping.h"
+ #include"LoopClosing.h"
+@@ -35,7 +33,6 @@
+ #include"KeyFrameDatabase.h"
+ #include"ORBextractor.h"
+ #include "Initializer.h"
+-#include "MapDrawer.h"
+ #include "System.h"
+ 
+ #include <mutex>
+@@ -45,6 +42,7 @@ namespace ORB_SLAM2
+ 
+ class Viewer;
+ class FrameDrawer;
++class MapDrawer;
+ class Map;
+ class LocalMapping;
+ class LoopClosing;
+@@ -62,6 +60,9 @@ public:
+     cv::Mat GrabImageRGBD(const cv::Mat &imRGB,const cv::Mat &imD, const double &timestamp);
+     cv::Mat GrabImageMonocular(const cv::Mat &im, const double &timestamp);
+ 
++    // kosha: one image given as track records (KoshaTracks.cc)
++    cv::Mat GrabTracksMonocular(const std::vector<cv::KeyPoint> &vKeys, const std::vector<int> &vTrackIds, const cv::Size &imSize, const double &timestamp);
++
+     void SetLocalMapper(LocalMapping* pLocalMapper);
+     void SetLoopClosing(LoopClosing* pLoopClosing);
+     void SetViewer(Viewer* pViewer);
+@@ -134,6 +135,13 @@ protected:
+ 
+     bool Relocalization();
+ 
++    // kosha: data association by front-end track id (KoshaTracks.cc)
++    int KoshaMatchInitialization();
++    int KoshaMatchLastFrame();
++    int KoshaMatchReferenceKF(std::vector<MapPoint*> &vpMapPointMatches);
++    int KoshaMatchLocalPoints();
++    bool KoshaRelocalization();
++
+     void UpdateLocalMap();
+     void UpdateLocalPoints();
+     void UpdateLocalKeyFrames();
+diff --git a/src/Frame.cc b/src/Frame.cc
+index 0e37d49..423c689 100644
+--- a/src/Frame.cc
++++ b/src/Frame.cc
+@@ -53,6 +53,9 @@ Frame::Frame(const Frame &frame)
+         for(int j=0; j<FRAME_GRID_ROWS; j++)
+             mGrid[i][j]=frame.mGrid[i][j];
+ 
++    mvTrackIds = frame.mvTrackIds;
++    mvTrackIndex = frame.mvTrackIndex;
++
+     if(!frame.mTcw.empty())
+         SetPose(frame.mTcw);
+ }
+@@ -394,7 +397,8 @@ bool Frame::PosInGrid(const cv::KeyPoint &kp, int &posX, int &posY)
+ 
+ void Frame::ComputeBoW()
+ {
+-    if(mBowVec.empty())
++    // kosha: frames built from track files have no descriptors
++    if(mBowVec.empty() && !mDescriptors.empty())
+     {
+         vector<cv::Mat> vCurrentDesc = Converter::toDescriptorVector(mDescriptors);
+         mpORBvocabulary->transform(vCurrentDesc,mBowVec,mFeatVec,4);
+diff --git a/src/KeyFrame.cc b/src/KeyFrame.cc
+index 4ef1e78..b60b6b4 100644
+--- a/src/KeyFrame.cc
++++ b/src/KeyFrame.cc
+@@ -54,11 +54,15 @@ KeyFrame::KeyFrame(Frame &F, Map *pMap, KeyFrameDatabase *pKFDB):
+     }
+ 
+     SetPose(F.mTcw);    
++
++    mvTrackIds = F.mvTrackIds;
++    mvTrackIndex = F.mvTrackIndex;
+ }
+ 
+ void KeyFrame::ComputeBoW()
+ {
+-    if(mBowVec.empty() || mFeatVec.empty())
++    // kosha: keyframes built from track files have no descriptors
++    if(!mDescriptors.empty() && (mBowVec.empty() || mFeatVec.empty()))
+     {
+         vector<cv::Mat> vCurrentDesc = Converter::toDescriptorVector(mDescriptors);
+         // Feature vector associate features with nodes in the 4th level (from leaves up)
+diff --git a/src/LocalMapping.cc b/src/LocalMapping.cc
+index 6c87a6e..7446cef 100644
+--- a/src/LocalMapping.cc
++++ b/src/LocalMapping.cc
+@@ -22,6 +22,9 @@
+ #include "LoopClosing.h"
+ #include "ORBmatcher.h"
+ #include "Optimizer.h"
++#include "Kosha.h"
++
++#include<unistd.h>
+ 
+ #include<mutex>
+ 
+@@ -265,7 +268,10 @@ void LocalMapping::CreateNewMapPoints()
+ 
+         // Search matches that fullfil epipolar constraint
+         vector<pair<size_t,size_t> > vMatchedIndices;
+-        matcher.SearchForTriangulation(mpCurrentKeyFrame,pKF2,F12,vMatchedIndices,false);
++        if(Kosha::tracks)
++            KoshaSearchForTriangulation(mpCurrentKeyFrame,pKF2,vMatchedIndices);
++        else
++            matcher.SearchForTriangulation(mpCurrentKeyFrame,pKF2,F12,vMatchedIndices,false);
+ 
+         cv::Mat Rcw2 = pKF2->GetRotation();
+         cv::Mat Rwc2 = Rcw2.t();
+@@ -427,11 +433,14 @@ void LocalMapping::CreateNewMapPoints()
+ 
+             /*if(fabs(ratioDist-ratioOctave)>ratioFactor)
+                 continue;*/
+-            if(ratioDist*ratioFactor<ratioOctave || ratioDist>ratioOctave*ratioFactor)
++            // kosha: the ratio test assumes ORB pyramid levels; tracks have one level
++            if(!Kosha::tracks && (ratioDist*ratioFactor<ratioOctave || ratioDist>ratioOctave*ratioFactor))
+                 continue;
+ 
+             // Triangulation is succesfull
+             MapPoint* pMP = new MapPoint(x3D,mpCurrentKeyFrame,mpMap);
++            if(Kosha::tracks)
++                pMP->mnTrackId = mpCurrentKeyFrame->mvTrackIds[idx1];
+ 
+             pMP->AddObservation(mpCurrentKeyFrame,idx1);            
+             pMP->AddObservation(pKF2,idx2);
+@@ -486,7 +495,10 @@ void LocalMapping::SearchInNeighbors()
+     {
+         KeyFrame* pKFi = *vit;
+ 
+-        matcher.Fuse(pKFi,vpMapPointMatches);
++        if(Kosha::tracks)
++            KoshaFuse(pKFi,vpMapPointMatches);
++        else
++            matcher.Fuse(pKFi,vpMapPointMatches);
+     }
+ 
+     // Search matches by projection from target KFs in current KF
+@@ -511,7 +523,10 @@ void LocalMapping::SearchInNeighbors()
+         }
+     }
+ 
+-    matcher.Fuse(mpCurrentKeyFrame,vpFuseCandidates);
++    if(Kosha::tracks)
++        KoshaFuse(mpCurrentKeyFrame,vpFuseCandidates);
++    else
++        matcher.Fuse(mpCurrentKeyFrame,vpFuseCandidates);
+ 
+ 
+     // Update points
+diff --git a/src/LoopClosing.cc b/src/LoopClosing.cc
+index 5e317dd..7dc8232 100644
+--- a/src/LoopClosing.cc
++++ b/src/LoopClosing.cc
+@@ -27,6 +27,9 @@
+ #include "Optimizer.h"
+ 
+ #include "ORBmatcher.h"
++#include "Kosha.h"
++
++#include<unistd.h>
+ 
+ #include<mutex>
+ #include<thread>
+@@ -90,7 +93,8 @@ void LoopClosing::Run()
+ void LoopClosing::InsertKeyFrame(KeyFrame *pKF)
+ {
+     unique_lock<mutex> lock(mMutexLoopQueue);
+-    if(pKF->mnId!=0)
++    // kosha: loop detection needs ORB descriptors and the vocabulary
++    if(pKF->mnId!=0 && Kosha::loopClosing)
+         mlpLoopKeyFrameQueue.push_back(pKF);
+ }
+ 
+diff --git a/src/Map.cc b/src/Map.cc
+index 15fcd86..8a3c3ac 100644
+--- a/src/Map.cc
++++ b/src/Map.cc
+@@ -41,12 +41,27 @@ void Map::AddMapPoint(MapPoint *pMP)
+ {
+     unique_lock<mutex> lock(mMutexMap);
+     mspMapPoints.insert(pMP);
++    if(pMP->mnTrackId>=0)
++        mTrackPoints[pMP->mnTrackId]=pMP;
++}
++
++MapPoint* Map::GetTrackPoint(const int &nTrackId)
++{
++    unique_lock<mutex> lock(mMutexMap);
++    map<int,MapPoint*>::iterator it = mTrackPoints.find(nTrackId);
++    return it==mTrackPoints.end() ? static_cast<MapPoint*>(NULL) : it->second;
+ }
+ 
+ void Map::EraseMapPoint(MapPoint *pMP)
+ {
+     unique_lock<mutex> lock(mMutexMap);
+     mspMapPoints.erase(pMP);
++    if(pMP->mnTrackId>=0)
++    {
++        map<int,MapPoint*>::iterator it = mTrackPoints.find(pMP->mnTrackId);
++        if(it!=mTrackPoints.end() && it->second==pMP)
++            mTrackPoints.erase(it);
++    }
+ 
+     // TODO: This only erase the pointer.
+     // Delete the MapPoint
+@@ -124,6 +139,7 @@ void Map::clear()
+         delete *sit;
+ 
+     mspMapPoints.clear();
++    mTrackPoints.clear();
+     mspKeyFrames.clear();
+     mnMaxKFid = 0;
+     mvpReferenceMapPoints.clear();
+diff --git a/src/MapPoint.cc b/src/MapPoint.cc
+index 3b29211..a5b040d 100644
+--- a/src/MapPoint.cc
++++ b/src/MapPoint.cc
+@@ -20,6 +20,7 @@
+ 
+ #include "MapPoint.h"
+ #include "ORBmatcher.h"
++#include "Kosha.h"
+ 
+ #include<mutex>
+ 
+@@ -241,6 +242,10 @@ float MapPoint::GetFoundRatio()
+ 
+ void MapPoint::ComputeDistinctiveDescriptors()
+ {
++    // kosha: there are no descriptors when the tracks come from files
++    if(Kosha::tracks)
++        return;
++
+     // Retrieve all observed descriptors
+     vector<cv::Mat> vDescriptors;
+ 
+diff --git a/src/ORBmatcher.cc b/src/ORBmatcher.cc
+index 56bf279..0f1b8ae 100644
+--- a/src/ORBmatcher.cc
++++ b/src/ORBmatcher.cc
+@@ -27,7 +27,7 @@
+ 
+ #include "Thirdparty/DBoW2/DBoW2/FeatureVector.h"
+ 
+-#include<stdint-gcc.h>
++#include<cstdint>
+ 
+ using namespace std;
+ 
+diff --git a/src/Sim3Solver.cc b/src/Sim3Solver.cc
+index 4ad44ff..0ff7e73 100644
+--- a/src/Sim3Solver.cc
++++ b/src/Sim3Solver.cc
+@@ -214,7 +214,7 @@ cv::Mat Sim3Solver::find(vector<bool> &vbInliers12, int &nInliers)
+ 
+ void Sim3Solver::ComputeCentroid(cv::Mat &P, cv::Mat &Pr, cv::Mat &C)
+ {
+-    cv::reduce(P,C,1,CV_REDUCE_SUM);
++    cv::reduce(P,C,1,cv::REDUCE_SUM);
+     C = C/P.cols;
+ 
+     for(int i=0; i<P.cols; i++)
+diff --git a/src/System.cc b/src/System.cc
+index 8df4157..2a1c404 100644
+--- a/src/System.cc
++++ b/src/System.cc
+@@ -23,7 +23,8 @@
+ #include "System.h"
+ #include "Converter.h"
+ #include <thread>
+-#include <pangolin/pangolin.h>
++#include "Kosha.h"
++#include <unistd.h>
+ #include <iomanip>
+ 
+ namespace ORB_SLAM2
+@@ -59,9 +60,16 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
+ 
+ 
+     //Load ORB Vocabulary
++    mpVocabulary = new ORBVocabulary();
++    if(Kosha::tracks)
++    {
++        // kosha: no descriptors, so no bag of words: the vocabulary stays empty
++        cout << endl << "Tracks from files: the ORB vocabulary is not loaded." << endl << endl;
++    }
++    else
++    {
+     cout << endl << "Loading ORB Vocabulary. This could take a while..." << endl;
+ 
+-    mpVocabulary = new ORBVocabulary();
+     bool bVocLoad = mpVocabulary->loadFromTextFile(strVocFile);
+     if(!bVocLoad)
+     {
+@@ -70,6 +78,7 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
+         exit(-1);
+     }
+     cout << "Vocabulary loaded!" << endl << endl;
++    }
+ 
+     //Create KeyFrame Database
+     mpKeyFrameDatabase = new KeyFrameDatabase(*mpVocabulary);
+@@ -78,8 +87,10 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
+     mpMap = new Map();
+ 
+     //Create Drawers. These are used by the Viewer
+-    mpFrameDrawer = new FrameDrawer(mpMap);
+-    mpMapDrawer = new MapDrawer(mpMap, strSettingsFile);
++    // kosha: the viewer and its drawers are not built
++    mpFrameDrawer = static_cast<FrameDrawer*>(NULL);
++    mpMapDrawer = static_cast<MapDrawer*>(NULL);
++    mptViewer = static_cast<std::thread*>(NULL);
+ 
+     //Initialize the Tracking thread
+     //(it will live in the main thread of execution, the one that called this constructor)
+@@ -96,11 +107,7 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
+ 
+     //Initialize the Viewer thread and launch
+     if(bUseViewer)
+-    {
+-        mpViewer = new Viewer(this, mpFrameDrawer,mpMapDrawer,mpTracker,strSettingsFile);
+-        mptViewer = new thread(&Viewer::Run, mpViewer);
+-        mpTracker->SetViewer(mpViewer);
+-    }
++        cerr << "The viewer is not part of this build; continuing without it." << endl;
+ 
+     //Set pointers between threads
+     mpTracker->SetLocalMapper(mpLocalMapper);
+@@ -302,12 +309,6 @@ void System::Shutdown()
+ {
+     mpLocalMapper->RequestFinish();
+     mpLoopCloser->RequestFinish();
+-    if(mpViewer)
+-    {
+-        mpViewer->RequestFinish();
+-        while(!mpViewer->isFinished())
+-            usleep(5000);
+-    }
+ 
+     // Wait until all thread have effectively stopped
+     while(!mpLocalMapper->isFinished() || !mpLoopCloser->isFinished() || mpLoopCloser->isRunningGBA())
+@@ -315,8 +316,6 @@ void System::Shutdown()
+         usleep(5000);
+     }
+ 
+-    if(mpViewer)
+-        pangolin::BindToContext("ORB-SLAM2: Map Viewer");
+ }
+ 
+ void System::SaveTrajectoryTUM(const string &filename)
+diff --git a/src/Tracking.cc b/src/Tracking.cc
+index 2273b2c..dc0745e 100644
+--- a/src/Tracking.cc
++++ b/src/Tracking.cc
+@@ -25,7 +25,8 @@
+ #include<opencv2/features2d/features2d.hpp>
+ 
+ #include"ORBmatcher.h"
+-#include"FrameDrawer.h"
++#include"Kosha.h"
++#include<unistd.h>
+ #include"Converter.h"
+ #include"Map.h"
+ #include"Initializer.h"
+@@ -173,26 +174,26 @@ cv::Mat Tracking::GrabImageStereo(const cv::Mat &imRectLeft, const cv::Mat &imRe
+     {
+         if(mbRGB)
+         {
+-            cvtColor(mImGray,mImGray,CV_RGB2GRAY);
+-            cvtColor(imGrayRight,imGrayRight,CV_RGB2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_RGB2GRAY);
++            cvtColor(imGrayRight,imGrayRight,cv::COLOR_RGB2GRAY);
+         }
+         else
+         {
+-            cvtColor(mImGray,mImGray,CV_BGR2GRAY);
+-            cvtColor(imGrayRight,imGrayRight,CV_BGR2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_BGR2GRAY);
++            cvtColor(imGrayRight,imGrayRight,cv::COLOR_BGR2GRAY);
+         }
+     }
+     else if(mImGray.channels()==4)
+     {
+         if(mbRGB)
+         {
+-            cvtColor(mImGray,mImGray,CV_RGBA2GRAY);
+-            cvtColor(imGrayRight,imGrayRight,CV_RGBA2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_RGBA2GRAY);
++            cvtColor(imGrayRight,imGrayRight,cv::COLOR_RGBA2GRAY);
+         }
+         else
+         {
+-            cvtColor(mImGray,mImGray,CV_BGRA2GRAY);
+-            cvtColor(imGrayRight,imGrayRight,CV_BGRA2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_BGRA2GRAY);
++            cvtColor(imGrayRight,imGrayRight,cv::COLOR_BGRA2GRAY);
+         }
+     }
+ 
+@@ -212,16 +213,16 @@ cv::Mat Tracking::GrabImageRGBD(const cv::Mat &imRGB,const cv::Mat &imD, const d
+     if(mImGray.channels()==3)
+     {
+         if(mbRGB)
+-            cvtColor(mImGray,mImGray,CV_RGB2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_RGB2GRAY);
+         else
+-            cvtColor(mImGray,mImGray,CV_BGR2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_BGR2GRAY);
+     }
+     else if(mImGray.channels()==4)
+     {
+         if(mbRGB)
+-            cvtColor(mImGray,mImGray,CV_RGBA2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_RGBA2GRAY);
+         else
+-            cvtColor(mImGray,mImGray,CV_BGRA2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_BGRA2GRAY);
+     }
+ 
+     if((fabs(mDepthMapFactor-1.0f)>1e-5) || imDepth.type()!=CV_32F)
+@@ -242,16 +243,16 @@ cv::Mat Tracking::GrabImageMonocular(const cv::Mat &im, const double &timestamp)
+     if(mImGray.channels()==3)
+     {
+         if(mbRGB)
+-            cvtColor(mImGray,mImGray,CV_RGB2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_RGB2GRAY);
+         else
+-            cvtColor(mImGray,mImGray,CV_BGR2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_BGR2GRAY);
+     }
+     else if(mImGray.channels()==4)
+     {
+         if(mbRGB)
+-            cvtColor(mImGray,mImGray,CV_RGBA2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_RGBA2GRAY);
+         else
+-            cvtColor(mImGray,mImGray,CV_BGRA2GRAY);
++            cvtColor(mImGray,mImGray,cv::COLOR_BGRA2GRAY);
+     }
+ 
+     if(mState==NOT_INITIALIZED || mState==NO_IMAGES_YET)
+@@ -283,7 +284,6 @@ void Tracking::Track()
+         else
+             MonocularInitialization();
+ 
+-        mpFrameDrawer->Update(this);
+ 
+         if(mState!=OK)
+             return;
+@@ -415,7 +415,6 @@ void Tracking::Track()
+             mState=LOST;
+ 
+         // Update drawer
+-        mpFrameDrawer->Update(this);
+ 
+         // If tracking were good, check if we insert a keyframe
+         if(bOK)
+@@ -431,7 +430,6 @@ void Tracking::Track()
+             else
+                 mVelocity = cv::Mat();
+ 
+-            mpMapDrawer->SetCurrentCameraPose(mCurrentFrame.mTcw);
+ 
+             // Clean VO matches
+             for(int i=0; i<mCurrentFrame.N; i++)
+@@ -554,7 +552,6 @@ void Tracking::StereoInitialization()
+ 
+         mpMap->mvpKeyFrameOrigins.push_back(pKFini);
+ 
+-        mpMapDrawer->SetCurrentCameraPose(mCurrentFrame.mTcw);
+ 
+         mState=OK;
+     }
+@@ -566,7 +563,7 @@ void Tracking::MonocularInitialization()
+     if(!mpInitializer)
+     {
+         // Set Reference Frame
+-        if(mCurrentFrame.mvKeys.size()>100)
++        if((int)mCurrentFrame.mvKeys.size()>Kosha::iniMinKeypoints)
+         {
+             mInitialFrame = Frame(mCurrentFrame);
+             mLastFrame = Frame(mCurrentFrame);
+@@ -577,7 +574,7 @@ void Tracking::MonocularInitialization()
+             if(mpInitializer)
+                 delete mpInitializer;
+ 
+-            mpInitializer =  new Initializer(mCurrentFrame,1.0,200);
++            mpInitializer =  new Initializer(mCurrentFrame,Kosha::tracks ? Kosha::sigma : 1.0f,200);
+ 
+             fill(mvIniMatches.begin(),mvIniMatches.end(),-1);
+ 
+@@ -587,7 +584,7 @@ void Tracking::MonocularInitialization()
+     else
+     {
+         // Try to initialize
+-        if((int)mCurrentFrame.mvKeys.size()<=100)
++        if((int)mCurrentFrame.mvKeys.size()<=Kosha::iniMinKeypoints)
+         {
+             delete mpInitializer;
+             mpInitializer = static_cast<Initializer*>(NULL);
+@@ -597,10 +594,11 @@ void Tracking::MonocularInitialization()
+ 
+         // Find correspondences
+         ORBmatcher matcher(0.9,true);
+-        int nmatches = matcher.SearchForInitialization(mInitialFrame,mCurrentFrame,mvbPrevMatched,mvIniMatches,100);
++        int nmatches = Kosha::tracks ? KoshaMatchInitialization() :
++                       matcher.SearchForInitialization(mInitialFrame,mCurrentFrame,mvbPrevMatched,mvIniMatches,100);
+ 
+         // Check if there are enough correspondences
+-        if(nmatches<100)
++        if(nmatches<Kosha::iniMinMatches)
+         {
+             delete mpInitializer;
+             mpInitializer = static_cast<Initializer*>(NULL);
+@@ -658,6 +656,8 @@ void Tracking::CreateInitialMapMonocular()
+         cv::Mat worldPos(mvIniP3D[i]);
+ 
+         MapPoint* pMP = new MapPoint(worldPos,pKFcur,mpMap);
++        if(Kosha::tracks)
++            pMP->mnTrackId = mInitialFrame.mvTrackIds[i];
+ 
+         pKFini->AddMapPoint(pMP,i);
+         pKFcur->AddMapPoint(pMP,mvIniMatches[i]);
+@@ -689,7 +689,7 @@ void Tracking::CreateInitialMapMonocular()
+     float medianDepth = pKFini->ComputeSceneMedianDepth(2);
+     float invMedianDepth = 1.0f/medianDepth;
+ 
+-    if(medianDepth<0 || pKFcur->TrackedMapPoints(1)<100)
++    if(medianDepth<0 || pKFcur->TrackedMapPoints(1)<Kosha::iniMinMapPoints)
+     {
+         cout << "Wrong initialization, reseting..." << endl;
+         Reset();
+@@ -729,7 +729,6 @@ void Tracking::CreateInitialMapMonocular()
+ 
+     mpMap->SetReferenceMapPoints(mvpLocalMapPoints);
+ 
+-    mpMapDrawer->SetCurrentCameraPose(pKFcur->GetPose());
+ 
+     mpMap->mvpKeyFrameOrigins.push_back(pKFini);
+ 
+@@ -764,7 +763,8 @@ bool Tracking::TrackReferenceKeyFrame()
+     ORBmatcher matcher(0.7,true);
+     vector<MapPoint*> vpMapPointMatches;
+ 
+-    int nmatches = matcher.SearchByBoW(mpReferenceKF,mCurrentFrame,vpMapPointMatches);
++    int nmatches = Kosha::tracks ? KoshaMatchReferenceKF(vpMapPointMatches) :
++                   matcher.SearchByBoW(mpReferenceKF,mCurrentFrame,vpMapPointMatches);
+ 
+     if(nmatches<15)
+         return false;
+@@ -882,13 +882,15 @@ bool Tracking::TrackWithMotionModel()
+         th=15;
+     else
+         th=7;
+-    int nmatches = matcher.SearchByProjection(mCurrentFrame,mLastFrame,th,mSensor==System::MONOCULAR);
++    int nmatches = Kosha::tracks ? KoshaMatchLastFrame() :
++                   matcher.SearchByProjection(mCurrentFrame,mLastFrame,th,mSensor==System::MONOCULAR);
+ 
+     // If few matches, uses a wider window search
+     if(nmatches<20)
+     {
+         fill(mCurrentFrame.mvpMapPoints.begin(),mCurrentFrame.mvpMapPoints.end(),static_cast<MapPoint*>(NULL));
+-        nmatches = matcher.SearchByProjection(mCurrentFrame,mLastFrame,2*th,mSensor==System::MONOCULAR);
++        nmatches = Kosha::tracks ? KoshaMatchLastFrame() :
++                   matcher.SearchByProjection(mCurrentFrame,mLastFrame,2*th,mSensor==System::MONOCULAR);
+     }
+ 
+     if(nmatches<20)
+@@ -964,10 +966,10 @@ bool Tracking::TrackLocalMap()
+ 
+     // Decide if the tracking was succesful
+     // More restrictive if there was a relocalization recently
+-    if(mCurrentFrame.mnId<mnLastRelocFrameId+mMaxFrames && mnMatchesInliers<50)
++    if(mCurrentFrame.mnId<mnLastRelocFrameId+mMaxFrames && mnMatchesInliers<Kosha::minInliersAfterReloc)
+         return false;
+ 
+-    if(mnMatchesInliers<30)
++    if(mnMatchesInliers<Kosha::minInliers)
+         return false;
+     else
+         return true;
+@@ -1161,6 +1163,13 @@ void Tracking::SearchLocalPoints()
+         }
+     }
+ 
++    // kosha: the local map points are assigned by track id, not by projection
++    if(Kosha::tracks)
++    {
++        KoshaMatchLocalPoints();
++        return;
++    }
++
+     int nToMatch=0;
+ 
+     // Project points in frame and check its visibility
+@@ -1340,6 +1349,10 @@ void Tracking::UpdateLocalKeyFrames()
+ 
+ bool Tracking::Relocalization()
+ {
++    // kosha: no descriptors, no bag of words: relocalize by track id
++    if(Kosha::tracks)
++        return KoshaRelocalization();
++
+     // Compute Bag of Words Vector
+     mCurrentFrame.ComputeBoW();
+ 
+@@ -1505,12 +1518,7 @@ void Tracking::Reset()
+ {
+ 
+     cout << "System Reseting" << endl;
+-    if(mpViewer)
+-    {
+-        mpViewer->RequestStop();
+-        while(!mpViewer->isStopped())
+-            usleep(3000);
+-    }
++    Kosha::nResets++;
+ 
+     // Reset Local Mapping
+     cout << "Reseting Local Mapper...";
+@@ -1545,8 +1553,6 @@ void Tracking::Reset()
+     mlFrameTimes.clear();
+     mlbLost.clear();
+ 
+-    if(mpViewer)
+-        mpViewer->Release();
+ }
+ 
+ void Tracking::ChangeCalibration(const string &strSettingPath)

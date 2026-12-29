@@ -1,0 +1,13 @@
+diff --git a/include/lightweight_filtering/State.hpp b/include/lightweight_filtering/State.hpp
+index a64f2f1..5ee8043 100644
+--- a/include/lightweight_filtering/State.hpp
++++ b/include/lightweight_filtering/State.hpp
+@@ -616,7 +616,7 @@ class State{
+   }
+   template<unsigned int i=0,typename std::enable_if<(i<E_)>::type* = nullptr>
+   inline void registerCovarianceToPropertyHandler_(Eigen::MatrixXd& cov, PropertyHandler* mpPropertyHandler, const std::string& str, int j=0){
+-    std::get<i>(mElements_).template registerCovarianceToPropertyHandler(cov,mpPropertyHandler,str,j);
++    std::get<i>(mElements_).registerCovarianceToPropertyHandler(cov,mpPropertyHandler,str,j);
+     registerCovarianceToPropertyHandler_<i+1>(cov,mpPropertyHandler,str,j+std::tuple_element<i,decltype(mElements_)>::type::D_);
+   }
+   template<unsigned int i=0,typename std::enable_if<(i>=E_)>::type* = nullptr>

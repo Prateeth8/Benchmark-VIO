@@ -1,0 +1,10 @@
+build-essential
+cmake
+git
+libeigen3-dev
+libopencv-dev
+libboost-filesystem-dev
+libboost-thread-dev
+libboost-date-time-dev
+libboost-math-dev
+libceres-dev
