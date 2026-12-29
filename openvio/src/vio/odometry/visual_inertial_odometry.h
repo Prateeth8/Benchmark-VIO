@@ -17,6 +17,9 @@
  *
  * Stereo (camera1 configured): after the initialization, every feature of the camera-0 image is also matched in the
  * camera-1 image, and the estimator gets both pixels; tracking, landmark search and initialization use camera 0.
+ *
+ * External front end: with `tracks` given to ProcessImage(), the features of the image (and their camera-1 pixels) are
+ * the tracks of another front end instead of the optical flow; everything after the tracking is unchanged.
  */
 
 #pragma once
@@ -78,9 +81,12 @@ class VisualInertialOdometry {
    * @param image Grayscale image at the camera resolution
    * @param index Image index
    * @param image1 Stereo: grayscale camera-1 image taken with image (empty: none)
+   * @param tracks External front end: the tracks of the image (camera 0, stereo also camera 1), used in place of the
+   *               optical flow of the feature tracker (null: the feature tracker tracks)
    * @return false if the estimator stopped (see failure())
    */
-  bool ProcessImage(Timestamp timestamp, const cv::Mat& image, int index, const cv::Mat& image1 = cv::Mat());
+  bool ProcessImage(Timestamp timestamp, const cv::Mat& image, int index, const cv::Mat& image1 = cv::Mat(),
+                    const std::vector<PixelObservation>* tracks = nullptr);
 
   // IMU time on the camera clock
   Timestamp ToCameraClock(Timestamp imu_time) const { return imu_time - options_.rig.clock_offset; }
@@ -93,6 +99,7 @@ class VisualInertialOdometry {
 
   const FrameReport& report() const { return report_; }
   const Estimator& estimator() const { return estimator_; }
+  const FeatureTracker& feature_tracker() const { return feature_tracker_; }
   const LandmarkTracker& landmark_tracker() const { return landmark_tracker_; }
   const std::string& failure() const { return estimator_.failure(); }
 

@@ -14,6 +14,11 @@
  * imu_data.csv (header line, then timestamp, ax, ay, az, gx, gy, gz). Like a live system, an image is processed once
  * the IMU has passed its capture time. Output: one TUM line per processed image (time x y z qx qy qz qw of the IMU
  * pose at the sensor-0 exposure).
+ *
+ * External front end (SetTracksPath): the features of every image are read from DIR/<image name>.bin instead of being
+ * tracked by optical flow. A track file holds little-endian records of int32 track id, int32 camera (0, or 1 for the
+ * second camera of a stereo rig), float32 x, float32 y [px]; one id is one point across images and cameras. The
+ * camera-1 images are not read then.
  */
 
 #pragma once
@@ -49,6 +54,13 @@ class OdometryPipeline {
 
   void AddCallback(CallbackType type, std::function<void()> callback);
 
+  // External front end: directory with one track file per image (empty: the feature tracker tracks)
+  void SetTracksPath(const std::string& tracks_path) { tracks_path_ = tracks_path; }
+  // Process only the first images of the dataset (0: all)
+  void SetMaxImages(int max_images) { max_images_ = max_images; }
+  // CSV file with one line per image that has a state: counts, position, velocity, biases, time offset (empty: none)
+  void SetFramesPath(const std::string& frames_path) { frames_path_ = frames_path; }
+
   /**
    * @brief Process the whole dataset (or until Stop())
    * @return false if the dataset cannot be read, the estimator stopped or it never initialized
@@ -69,6 +81,9 @@ class OdometryPipeline {
   VisualInertialOdometryOptions options_;
   std::string dataset_path_;
   std::string output_path_;
+  std::string tracks_path_;
+  std::string frames_path_;
+  int max_images_ = 0;
   std::map<CallbackType, std::vector<std::function<void()>>> callbacks_;
   std::unique_ptr<VisualInertialOdometry> odometry_;
   cv::Mat image_;

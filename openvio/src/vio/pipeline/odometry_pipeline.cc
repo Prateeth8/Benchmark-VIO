@@ -22,7 +22,9 @@
 
 #include <algorithm>
 #include <csetjmp>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -155,6 +157,42 @@ bool ReadDataset(const fs::path& root, bool stereo, Dataset* dataset) {
   return true;
 }
 
+// Tracks of one image from an external front end: records of int32 track id, int32 camera, float32 x, float32 y
+// (little-endian, 16 bytes). false when the file is missing or malformed.
+bool ReadTracks(const fs::path& path, std::vector<PixelObservation>* tracks) {
+  constexpr std::streamsize kRecordSize = 16;
+  tracks->clear();
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file) {
+    return false;
+  }
+  const std::streamsize size = file.tellg();
+  if (size < 0 || size % kRecordSize != 0) {
+    return false;
+  }
+  std::vector<char> bytes(static_cast<size_t>(size));
+  file.seekg(0);
+  if (size > 0 && !file.read(bytes.data(), size)) {
+    return false;
+  }
+  tracks->reserve(bytes.size() / kRecordSize);
+  for (size_t offset = 0; offset < bytes.size(); offset += kRecordSize) {
+    int32_t id;
+    int32_t camera;
+    float x;
+    float y;
+    std::memcpy(&id, &bytes[offset], 4);
+    std::memcpy(&camera, &bytes[offset + 4], 4);
+    std::memcpy(&x, &bytes[offset + 8], 4);
+    std::memcpy(&y, &bytes[offset + 12], 4);
+    if (id < 0 || camera < 0 || camera > 1) {
+      return false;
+    }
+    tracks->push_back({id, Eigen::Vector2d(x, y), camera});
+  }
+  return true;
+}
+
 template <typename Derived>
 std::string Format(const Eigen::MatrixBase<Derived>& v, int precision = 6) {
   std::ostringstream text;
@@ -240,8 +278,32 @@ void OdometryPipeline::Callback(CallbackType type) const {
 
 bool OdometryPipeline::Run() {
   Dataset dataset;
-  if (!ReadDataset(dataset_path_, options_.IsStereo(), &dataset)) {
+  // An external front end gives the camera-1 pixels itself: the camera-1 images are not read
+  const bool external_tracks = !tracks_path_.empty();
+  if (!ReadDataset(dataset_path_, options_.IsStereo() && !external_tracks, &dataset)) {
     return false;
+  }
+  if (max_images_ > 0 && dataset.images.size() > static_cast<size_t>(max_images_)) {
+    dataset.images.resize(static_cast<size_t>(max_images_));
+    dataset.image_times.resize(static_cast<size_t>(max_images_));
+    if (!dataset.images1.empty()) {
+      dataset.images1.resize(static_cast<size_t>(max_images_));
+    }
+    LOG_INFO("Processing the first {} images", max_images_);
+  }
+  if (external_tracks) {
+    LOG_INFO("External front end: tracks from {}", tracks_path_);
+  }
+  std::ofstream frames;
+  if (!frames_path_.empty()) {
+    frames.open(frames_path_);
+    if (!frames) {
+      LOG_ERROR("Cannot open the frame output {}", frames_path_);
+      return false;
+    }
+    frames << std::setprecision(9) << std::unitbuf
+           << "image,time,features,stereo,clones,candidates,accepted,gate_rejected,landmarks,px,py,pz,vx,vy,vz,"
+              "bgx,bgy,bgz,bax,bay,baz,time_offset\n";
   }
   std::ofstream out;
   if (!output_path_.empty()) {
@@ -296,7 +358,17 @@ bool OdometryPipeline::Run() {
       cv::resize(image1, image1, cv::Size(options_.camera1.width, options_.camera1.height));
     }
     image_ = image;
-    if (!odometry_->ProcessImage(image_time, image, static_cast<int>(i), image1)) {
+    std::vector<PixelObservation> tracks;
+    if (external_tracks) {
+      const fs::path tracks_file = fs::path(tracks_path_) / (dataset.images[i].stem().string() + ".bin");
+      if (!ReadTracks(tracks_file, &tracks)) {
+        LOG_ERROR("Cannot read the tracks of image {}: {}", i, tracks_file.string());
+        return false;
+      }
+    }
+    const long stereo_before = odometry_->feature_tracker().external_statistics().camera1_used;
+    if (!odometry_->ProcessImage(image_time, image, static_cast<int>(i), image1,
+                                 external_tracks ? &tracks : nullptr)) {
       LOG_ERROR("Odometry stopped at image {}: {}", i, odometry_->failure());
       Callback(kFrameCallback);
       return false;
@@ -318,6 +390,15 @@ bool OdometryPipeline::Run() {
       if (out.is_open()) {
         out << estimator.timestamp() << ' ' << p.x() << ' ' << p.y() << ' ' << p.z() << ' ' << q_ItoG.x() << ' '
             << q_ItoG.y() << ' ' << q_ItoG.z() << ' ' << q_ItoG.w() << '\n';
+      }
+      if (frames.is_open()) {
+        frames << i << ',' << std::fixed << estimator.timestamp() << std::defaultfloat << ','
+               << report.observations.size() << ','
+               << odometry_->feature_tracker().external_statistics().camera1_used - stereo_before << ','
+               << estimator.NumClones() << ',' << stats.candidates << ',' << stats.accepted << ','
+               << stats.gate_rejected << ',' << stats.landmarks_in_state << ',' << Format(p, 9) << ','
+               << Format(estimator.velocity(), 9) << ',' << Format(estimator.gyro_bias(), 9) << ','
+               << Format(estimator.accel_bias(), 9) << ',' << estimator.rig().time_offset << '\n';
       }
       if (estimator.marginalized_keyframe()) {
         Callback(kKeyframeCallback);
@@ -363,6 +444,13 @@ bool OdometryPipeline::Run() {
            "accepted_by_loss={} mean_offset={:.2f}",
            found.searched, found.matched, found.conflicts, found.added, found.merged, by_loss(found.added_by_loss),
            by_loss(found.accepted_by_loss), found.offset_sum / std::max(1, found.added));
+  if (external_tracks) {
+    const FeatureTracker::ExternalStatistics& external = odometry_->feature_tracker().external_statistics();
+    LOG_INFO("External tracks: images={} camera0={} used={} continued={} untrackable={} invalid={} camera1={} "
+             "camera1_used={}",
+             external.images, external.camera0, external.camera0_used, external.camera0_continued,
+             external.untrackable, external.invalid, external.camera1, external.camera1_used);
+  }
   if (initialized_index >= 0) {
     LOG_INFO("Calibration: {}", CalibrationText(options_, estimator));
   }

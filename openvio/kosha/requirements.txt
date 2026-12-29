@@ -1,0 +1,15 @@
+# Python dependencies of the Kosha front end for OpenVIO (run on a CUDA machine).
+#
+#   pip install -r requirements.txt
+#
+# pip installs the CUDA build of torch on Linux. For another CUDA version install
+# that wheel first, e.g.
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+
+torch>=2.1                      # DISK / LightGlue inference
+kornia>=0.7.3                   # DISK detector, LightGlue matcher, bilateral filter, Gaussian blur
+opencv-python-headless>=4.8     # MAGSAC++ (cv2.USAC_MAGSAC), CLAHE, StereoSGBM, optical flow, image I/O
+numpy>=1.24
+scipy>=1.10                     # rotations for the trajectory evaluation
+tqdm>=4.66
+matplotlib>=3.7                 # trajectory plot

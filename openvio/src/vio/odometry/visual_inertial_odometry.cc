@@ -67,14 +67,18 @@ void VisualInertialOdometry::AddImu(const ImuSample& sample) {
 }
 
 bool VisualInertialOdometry::ProcessImage(Timestamp timestamp, const cv::Mat& image, int index,
-                                          const cv::Mat& image1) {
+                                          const cv::Mat& image1, const std::vector<PixelObservation>* tracks) {
   report_ = FrameReport();
   report_.index = index;
   report_.timestamp = timestamp;
 
   // Track features, then find lost landmarks at their predicted pixels
   auto frame = std::make_shared<Frame>(timestamp, index, image);
-  feature_tracker_.TrackFeatures(frame.get(), previous_.get());
+  if (tracks != nullptr) {
+    feature_tracker_.SetExternalFeatures(*tracks, frame.get(), previous_.get());
+  } else {
+    feature_tracker_.TrackFeatures(frame.get(), previous_.get());
+  }
   cv::Mat image_f;
   const bool find_landmarks = options_.estimator.landmark_dormant_time > 0.0 && estimator_.IsInitialized();
   if (find_landmarks) {
@@ -139,9 +143,12 @@ bool VisualInertialOdometry::ProcessImage(Timestamp timestamp, const cv::Mat& im
   report_.initialization = init_result_;
 
   // Stereo: the camera-1 pixels of the features join the camera-0 ones
-  if (options_.IsStereo() && !image1.empty()) {
+  // (external front end: its camera-1 pixels, which need no camera-1 image here)
+  if (options_.IsStereo() && (tracks != nullptr || !image1.empty())) {
     std::vector<PixelObservation> stereo = observations;
-    const std::vector<PixelObservation> camera1 = feature_tracker_.MatchStereo(*frame, image1);
+    const std::vector<PixelObservation> camera1 = (tracks != nullptr)
+                                                      ? feature_tracker_.CheckExternalStereo(*frame, *tracks)
+                                                      : feature_tracker_.MatchStereo(*frame, image1);
     stereo.insert(stereo.end(), camera1.begin(), camera1.end());
     report_.has_state = estimator_.ProcessImage(timestamp, stereo);
   } else {

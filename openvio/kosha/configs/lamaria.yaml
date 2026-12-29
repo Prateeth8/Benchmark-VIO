@@ -1,0 +1,87 @@
+%YAML:1.0
+---
+# LaMAria (Aria glasses: two global-shutter cameras undistorted to pinhole, 758 x 572, 20 Hz, + the right IMU at
+# 1 kHz), sequences R_01_easy, R_02_easy, R_03_easy. Method settings only: the sections camera, camera1, imu and rig
+# are written per sequence from its calibration.json by kosha/run_openvio.py, which puts them in front of this file.
+#
+# The values are those of config/tum_vi_stereo.yaml (the hand-held configuration with the closest image scale: fx 191
+# there, 241.6 here), with the three pixel thresholds that follow the image scale converted, and the grid for the
+# image size. Nothing here was tuned on LaMAria.
+#
+# With the learned front end (--tracks_path, DISK + LightGlue + MAGSAC++), feature_tracker is used only for the grid
+# (grid_cols, grid_rows, max_features_per_cell, min_features_per_cell), min_distance (new tracks give way to a landmark
+# found again this close) and stereo_max_epipolar_error (check of the camera-1 pixels); the optical-flow, corner and
+# rotation-check keys are those of OpenVIO's own tracker (the KLT baseline). run_openvio.py sets for the learned
+# front end: feature_tracker.min_features_per_cell=0 (a fixed cap of max_features_per_cell: every track of the front
+# end is used) and estimator.pixel_sigma / initializer.pixel_sigma (see --pixel-sigma).
+
+feature_tracker:
+  max_features: 200             # feature target after the initialization
+  quality_level: 0.01           # corner quality relative to the best corner
+  min_distance: 20.0            # minimum distance between features [px]
+  grid_cols: 12                 # cells of about 64 px (758 x 572 images)
+  grid_rows: 9
+  max_features_per_cell: 10     # longest tracks kept per cell
+  min_features_per_cell: 3      # k > 0: the cap per cell shares the feature target over the occupied cells, between k and max_features_per_cell
+  window_size: 21               # optical flow window [px] (also the camera 0 -> camera 1 match)
+  max_pyramid_level: 3
+  max_iterations: 30
+  epsilon: 0.01
+  max_forward_backward_error: 0.5   # track back to the previous image (and from camera 1 back to camera 0); drop points that miss by more [px] (0: off)
+  gain_compensation: 1          # 1: scale the previous image by the brightness ratio of the two images before the optical flow; the auto exposure changes the gain by up to 50 % from one image to the next and breaks most tracks
+  rotation_iterations: 1000     # robust rotation check: samples of three rays
+  rotation_threshold_deg: 10.0  # robust rotation check: inlier angle [deg]; the check models a far scene (360 drone), head-worn the translation adds up to ~9 deg of parallax between images (1.5 m/s at 20 Hz, 0.5 m away), so only gross mismatches are rejected
+  remove_light_clusters: 0      # off: the rule removes features on saturated night lights of the 360 flights
+  cluster_std_ratio: 0.25
+  cluster_min_intensity: 250    # > 0: only clusters whose features mostly see this intensity in their window (lights) are removed
+  stereo_max_epipolar_error: 2.0    # a camera-1 match may leave the epipolar plane of its camera-0 ray by this much [px]: 2 pixel sigmas (estimator.pixel_sigma 1 px)
+
+landmark_tracker:
+  search_radius: 6.0            # search radius around the predicted pixel on the tangent plane [px at the image center scale]; the 1.4 deg of the 360 setting (5 px at 204 px/rad) at fx 241.6
+  min_ncc: 0.8                  # minimum normalized cross-correlation of the stored tangent-plane patch
+  patch_half_size: 12           # half size of the stored patch [px]
+  loss_reasons: 43              # search a landmark after the tracker lost it by (bit mask): 1 not found, 2 masked, 4 rotation outlier, 8 grid cap, 16 light cluster, 32 image border; 43 as for TUM-VI. With the learned front end a track that ends there (keypoint not detected again, no LightGlue match, MAGSAC++ outlier) is lost as 'not found', so bit 1 is what lets its landmark be searched
+
+initializer:
+  window_time: 2.0              # seconds of data used by the initializer
+  excitation_accel_std: 0.0     # accel sample std separating still / excited [m/s^2]; 0: no start at rest, glasses on a head are never at rest (the start-at-rest method sets the velocity to zero at 0.01 m/s, right for a drone on the ground)
+  max_still_disparity: 12.0     # mean pixel disparity separating still / moving [px]; the 2.8 deg of the 360 setting (10 px at 204 px/rad) at fx 241.6
+  rotation_compensated_disparity: 1   # 1: the disparity is measured after turning the first ray by the gyro (only translation counts as moving); a head turns in place, and the moving start then sees no translation
+  max_features: 50              # tracker feature target while initializing
+  refine_max_iterations: 50     # maximum-likelihood refinement iterations (0: no refinement)
+  num_poses: 6                  # poses spread over the window
+  min_rotation_deg: 10.0        # minimum summed gyro rotation over the window [deg]
+  covariance_scale_orientation: 10  # scale of the recovered state's covariance
+  covariance_scale_velocity: 1
+  covariance_scale_gyro_bias: 10
+  covariance_scale_accel_bias: 9
+  min_covariance_rcond: 1.0e-12     # covariance recovery threshold
+  gyro_bias_prior: [0.0, 0.0, 0.0]    # gyro bias linearization point
+  accel_bias_prior: [0.0, 0.0, 0.0]   # accel bias linearization point
+  pixel_sigma: 1.0              # pixel noise [px]
+  rest_accel_bias_sigma: 0.03   # sigma of the accel bias along gravity measured from a start at rest to the initialization [m/s^2] (0: off)
+
+estimator:
+  max_clones: 20                # window size
+  max_landmarks: 150            # full-window tracks kept as landmarks in the state (0: none)
+  landmark_max_linearity: 1.0   # a long track becomes a landmark only when its linearity index 4 sigma_d / d is at most this (0: no limit); 1: the window separates the inverse depth from zero by 4 sigma (hundreds of far tracks are tested per second, a 2-sigma test still admits several per second). Outdoors the strongest corners are on clouds, which sit at infinity and drift with the wind: as landmarks they turn the orientation over their long life (the 1 s window update of such tracks is kept)
+  landmark_relinearize_ratio: 0.3   # remove a landmark when |rho/rho_first - 1| * rho^2/mean(rho^2) exceeds this (0: never)
+  landmark_max_gate_rejections: 2   # consecutive gate rejections that remove a landmark (others skip the measurement)
+  landmark_dormant_time: 5.0    # a landmark whose track is lost stays in the state this long and is searched again at its predicted pixel [s] (0: off)
+  pixel_sigma: 1.0              # pixel noise [px]
+  time_offset_sigma: 0.02       # prior sigma of the camera time offset estimated online [s] (0: fixed)
+  time_offset_walk: 0.0         # random walk of the time offset [s/sqrt(s)]; 0: camera and IMU share one clock (the 360 camera's clock drifts)
+  extrinsic_rotation_sigma: 0.0087    # prior sigma of the camera-IMU rotation estimated online [rad] (0 with the next: fixed)
+  extrinsic_translation_sigma: 0.01   # prior sigma of the camera-IMU translation estimated online [m]
+  camera_param_sigma: 0.0       # the pinhole model has no online parameters
+  triangulation:
+    max_iterations: 5           # refinement: max accepted steps
+    initial_damping: 1.0e-3
+    max_damping: 1.0e10         # the refinement gives up at this damping
+    min_step: 1.0e-6            # converged step norm
+    min_relative_decrease: 1.0e-6   # converged relative cost decrease
+    damping_factor: 10.0
+    min_depth: 0.10             # min depth along the anchor ray [m]
+    max_depth: 1000000.0        # max depth along the anchor ray [m]
+    max_depth_baseline_ratio: 1000.0  # max distance / baseline ratio
+    max_condition_number: 1000000.0   # max condition number of the linear triangulation

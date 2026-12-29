@@ -53,6 +53,18 @@ The trajectory is the IMU pose in TUM format (`time x y z qx qy qz qw`), one lin
 Any config key can be overridden on the command line, e.g. `--estimator.max_landmarks=100`
 ([configuration.md](configuration.md)).
 
+### External front end (track files)
+
+```bash
+build/bin/vio odometry --dataset_path DIR --config_path FILE --output_path out.tum --tracks_path TRACKS
+```
+
+With `--tracks_path` the features of every image are read from `TRACKS/<image name>.bin` (records of `int32 track id,
+int32 camera, float32 x, float32 y`; camera 1 is the pixel of the same track in the second camera of a stereo rig)
+instead of being tracked by optical flow; the landmark search, the initializer and the estimator run unchanged.
+`--max_images N` processes the first N images and `--frames_path FILE` writes one CSV line per image. The DISK +
+LightGlue + MAGSAC++ front end that writes such files, and the LaMAria runs, are in [kosha/](../kosha/README.md).
+
 ## 4. Evaluate
 
 ```bash

@@ -20,6 +20,7 @@
 #endif
 
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -32,13 +33,18 @@ namespace {
 
 void PrintUsage() {
   std::cout << "Usage:\n"
-               "  vio odometry --dataset_path DIR --config_path FILE [--output_path FILE] [--section.key=value ...]\n"
+               "  vio odometry --dataset_path DIR --config_path FILE [--output_path FILE] [--tracks_path DIR]\n"
+               "               [--max_images N] [--frames_path FILE] [--section.key=value ...]\n"
                "  vio gui --dataset_path DIR --config_path FILE [--output_path FILE] [--shots_path DIR] "
-               "[--exit_at_end] [--section.key=value ...]\n"
+               "[--exit_at_end] [--tracks_path DIR] [--max_images N] [--section.key=value ...]\n"
                "\n"
                "  DIR holds images/ (or panocam/), cam_timestamps.txt, imu_data.csv (and gt.txt for the gui).\n"
                "  FILE (output) receives the trajectory in TUM format. --section.key=value overrides one option of\n"
-               "  the config file, e.g. --estimator.max_landmarks=150.\n";
+               "  the config file, e.g. --estimator.max_landmarks=150.\n"
+               "  --tracks_path DIR: external front end, the features of every image come from DIR/<image name>.bin\n"
+               "  (records of int32 track id, int32 camera, float32 x, float32 y) instead of the optical flow.\n"
+               "  --max_images N processes the first N images; --frames_path FILE writes one CSV line per image\n"
+               "  (counts, position, velocity, biases, time offset).\n";
 }
 
 // Command-line arguments: the tool's own flags and the option overrides (keys with a dot)
@@ -82,6 +88,22 @@ std::string Flag(const Arguments& arguments, const std::string& key) {
   return (it == arguments.flags.end()) ? std::string() : it->second;
 }
 
+// The pipeline settings that are not options of the config file
+bool ConfigurePipeline(const Arguments& arguments, vio::OdometryPipeline* pipeline) {
+  pipeline->SetTracksPath(Flag(arguments, "tracks_path"));
+  pipeline->SetFramesPath(Flag(arguments, "frames_path"));
+  const std::string max_images = Flag(arguments, "max_images");
+  if (!max_images.empty()) {
+    try {
+      pipeline->SetMaxImages(std::stoi(max_images));
+    } catch (const std::exception&) {
+      std::cerr << "--max_images needs a number, got '" << max_images << "'\n";
+      return false;
+    }
+  }
+  return true;
+}
+
 bool ReadOptions(const Arguments& arguments, vio::ConfigLoader* options) {
   const std::string config_path = Flag(arguments, "config_path");
   if (config_path.empty() || Flag(arguments, "dataset_path").empty()) {
@@ -97,6 +119,9 @@ int RunOdometry(const Arguments& arguments) {
     return 2;
   }
   vio::OdometryPipeline pipeline(options.odometry, Flag(arguments, "dataset_path"), Flag(arguments, "output_path"));
+  if (!ConfigurePipeline(arguments, &pipeline)) {
+    return 2;
+  }
   return pipeline.Run() ? 0 : 1;
 }
 
@@ -145,6 +170,9 @@ int RunGui(const Arguments& arguments) {
   };
 
   vio::OdometryPipeline pipeline(options.odometry, dataset_path, Flag(arguments, "output_path"));
+  if (!ConfigurePipeline(arguments, &pipeline)) {
+    return 2;
+  }
   auto wall_start = std::chrono::steady_clock::now();
   double data_start = -1.0;
   pipeline.AddCallback(vio::OdometryPipeline::kFrameCallback, [&] {

@@ -14,6 +14,12 @@
  * region, a robust rotation check on the rays (wrong tracks do not follow the camera rotation), removal of feature
  * clusters on light sources, a cap of features per grid cell (longest tracks first), and detection of new corners
  * away from the kept features.
+ *
+ * External front end (Kosha): SetExternalFeatures() takes the tracks of an image from another front end (DISK +
+ * LightGlue + MAGSAC++, read from track files) in place of TrackFeatures(), and CheckExternalStereo() its camera-1
+ * pixels in place of MatchStereo(). The frame they fill is the one TrackFeatures() fills: ids, rays, track lengths, the
+ * trackable region, the per-cell cap and the reasons of the losses, so the landmark search and the estimator work on
+ * it unchanged.
  */
 
 #pragma once
@@ -117,8 +123,47 @@ class FeatureTracker {
    */
   std::vector<PixelObservation> MatchStereo(const Frame& frame, const cv::Mat& image1) const;
 
-  // Features of the previous frame lost by the last TrackFeatures(), by id
+  // Features of the previous frame lost by the last TrackFeatures() or SetExternalFeatures(), by id
   const std::map<int, TrackLoss>& track_losses() const { return track_losses_; }
+
+  // ============ External front end ============
+
+  // Counts since the start
+  struct ExternalStatistics {
+    int images = 0;            // Images given to SetExternalFeatures()
+    long camera0 = 0;          // Camera-0 tracks given
+    long camera0_used = 0;     // ... that became features of their frame
+    long camera0_continued = 0;  // ... of those, tracks that continue a feature of the previous frame
+    long untrackable = 0;      // Camera-0 tracks outside the trackable region
+    long invalid = 0;          // Camera-0 tracks with a pixel that is not finite, or an id given twice
+    long camera1 = 0;          // Camera-1 tracks given
+    long camera1_used = 0;     // ... that passed the checks of CheckExternalStereo()
+  };
+
+  /**
+   * @brief Fill the frame with the tracks of an external front end, in place of TrackFeatures()
+   *
+   * A track continues the feature of the previous frame that came from the same external id; any other track starts
+   * a feature with a new id (also a track that was dropped here for one image: an id never returns after a gap).
+   * Tracks outside the trackable region are dropped, then the per-cell cap applies (longest tracks first).
+   * @param tracks Tracks of the image; the entries with camera = 0 are used
+   * @param frame Current frame
+   * @param previous Previous frame (null for the first image)
+   */
+  void SetExternalFeatures(const std::vector<PixelObservation>& tracks, Frame* frame, const Frame* previous);
+
+  /**
+   * @brief Camera-1 pixels of an external front end for the features of the frame, in place of MatchStereo(): kept
+   *        when the pixel is trackable, lies on the epipolar plane of the baseline and the two rays meet in front of
+   *        both cameras (the checks of MatchStereo())
+   * @param frame Current frame (after SetExternalFeatures)
+   * @param tracks Tracks of the image; the entries with camera = 1 are used
+   * @return Observations with camera = 1 under the feature ids of the frame
+   */
+  std::vector<PixelObservation> CheckExternalStereo(const Frame& frame,
+                                                    const std::vector<PixelObservation>& tracks);
+
+  const ExternalStatistics& external_statistics() const { return external_statistics_; }
 
  private:
   std::vector<cv::Point2f> DetectFeatures(const cv::Mat& image, const cv::Mat& mask) const;
@@ -163,6 +208,9 @@ class FeatureTracker {
 
   int next_feature_id_;
   std::map<int, TrackLoss> track_losses_;
+
+  std::map<int, int> external_ids_;         // External front end: external track id -> feature id, of the last frame
+  ExternalStatistics external_statistics_;
 };
 
 }  // namespace vio

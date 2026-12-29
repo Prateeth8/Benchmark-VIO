@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <set>
@@ -487,6 +488,138 @@ void FeatureTracker::TrackFeatures(Frame* frame, const Frame* previous) {
   // The pyramid of this image serves the optical flow into the next one
   prev_pyramid_ = std::move(curr_pyramid);
   prev_pyramid_index_ = frame->index();
+}
+
+void FeatureTracker::SetExternalFeatures(const std::vector<PixelObservation>& tracks, Frame* frame,
+                                         const Frame* previous) {
+  frame->SetGrid(options_.grid_cols, options_.grid_rows, options_.max_features_per_cell);
+  track_losses_.clear();
+  external_statistics_.images++;
+
+  // Features of the previous frame by id (after the landmark search: a feature it dropped does not continue)
+  std::map<int, const Feature*> previous_features;
+  if (previous != nullptr) {
+    for (const auto& feature : previous->features()) {
+      previous_features[feature->id] = feature.get();
+    }
+  }
+
+  std::map<int, int> external_ids;
+  std::set<int> given;
+  for (const PixelObservation& track : tracks) {
+    if (track.camera != 0) {
+      continue;
+    }
+    external_statistics_.camera0++;
+    const cv::Point2f pixel(static_cast<float>(track.pixel.x()), static_cast<float>(track.pixel.y()));
+    if (!std::isfinite(pixel.x) || !std::isfinite(pixel.y) || !given.insert(track.id).second) {
+      external_statistics_.invalid++;
+      continue;
+    }
+    // The feature this track continues
+    const Feature* continued = nullptr;
+    const auto known = external_ids_.find(track.id);
+    if (known != external_ids_.end()) {
+      const auto feature = previous_features.find(known->second);
+      if (feature != previous_features.end()) {
+        continued = feature->second;
+      }
+    }
+    if (!camera_.IsTrackable(pixel)) {
+      external_statistics_.untrackable++;
+      if (continued != nullptr) {
+        track_losses_[continued->id] = camera_.IsMasked(pixel) ? TrackLoss::kMasked : TrackLoss::kBorder;
+      }
+      continue;
+    }
+    auto feature = std::make_shared<Feature>((continued != nullptr) ? continued->id : next_feature_id_++, pixel);
+    feature->ray = camera_.PixelToRay(pixel);
+    feature->track_count = (continued != nullptr) ? continued->track_count + 1 : 0;
+    frame->AddFeature(feature);
+    external_ids[track.id] = feature->id;
+  }
+
+  // Features without a track in this image (ended by the external front end, or found again by the landmark search in
+  // the previous image), then the per-cell cap
+  if (previous != nullptr) {
+    RecordLost(previous->features(), *frame, TrackLoss::kNotFound);
+  }
+  LimitFeaturesPerCell(frame);
+  if (previous != nullptr) {
+    RecordLost(previous->features(), *frame, TrackLoss::kGridCap);
+  }
+
+  // Only the features that stayed continue in the next image
+  std::set<int> kept;
+  for (const auto& feature : frame->features()) {
+    kept.insert(feature->id);
+    external_statistics_.camera0_used++;
+    external_statistics_.camera0_continued += (feature->track_count > 0) ? 1 : 0;
+  }
+  for (auto it = external_ids.begin(); it != external_ids.end();) {
+    it = (kept.count(it->second) > 0) ? std::next(it) : external_ids.erase(it);
+  }
+  external_ids_ = std::move(external_ids);
+
+  // No optical-flow pyramid belongs to this image
+  prev_pyramid_.clear();
+  prev_pyramid_index_ = -1;
+}
+
+std::vector<PixelObservation> FeatureTracker::CheckExternalStereo(const Frame& frame,
+                                                                  const std::vector<PixelObservation>& tracks) {
+  std::vector<PixelObservation> matches;
+  if (!stereo_) {
+    return matches;
+  }
+  std::map<int, const Feature*> features;
+  for (const auto& feature : frame.features()) {
+    features[feature->id] = feature.get();
+  }
+
+  // The checks of MatchStereo(): the match ray may leave the epipolar plane (through the camera-1 center, the camera-0
+  // center p_C0inC1 and the camera-0 ray turned into camera 1) by the angle of stereo_max_epipolar_error pixels, and
+  // the two rays meet in front of both cameras
+  const float max_sin = static_cast<float>(
+      std::sin(options_.stereo_max_epipolar_error / camera1_.PixelsPerRadian()));
+  std::set<int> matched;
+  for (const PixelObservation& track : tracks) {
+    if (track.camera != 1) {
+      continue;
+    }
+    external_statistics_.camera1++;
+    const auto id = external_ids_.find(track.id);
+    if (id == external_ids_.end()) {
+      continue;
+    }
+    const auto feature = features.find(id->second);
+    const cv::Point2f pixel1(static_cast<float>(track.pixel.x()), static_cast<float>(track.pixel.y()));
+    if (feature == features.end() || matched.count(id->second) > 0 || !std::isfinite(pixel1.x) ||
+        !std::isfinite(pixel1.y) || !camera1_.IsTrackable(pixel1)) {
+      continue;
+    }
+    const Eigen::Vector3f ray1 = camera1_.PixelToRay(pixel1);
+    const Eigen::Vector3f a = R_C0toC1_ * feature->second->ray;
+    const Eigen::Vector3f normal = p_C0inC1_.cross(a);
+    if (normal.norm() < 1e-6f || std::abs(normal.normalized().dot(ray1)) > max_sin) {
+      continue;
+    }
+    const float aa = a.dot(a);
+    const float ab = a.dot(ray1);
+    const float bb = ray1.dot(ray1);
+    const float det = aa * bb - ab * ab;
+    if (det > 1e-9f) {
+      const float s = (ab * ray1.dot(p_C0inC1_) - bb * a.dot(p_C0inC1_)) / det;
+      const float u = (aa * ray1.dot(p_C0inC1_) - ab * a.dot(p_C0inC1_)) / det;
+      if (s <= 0.0f || u <= 0.0f) {
+        continue;
+      }
+    }
+    matched.insert(id->second);
+    matches.push_back({id->second, track.pixel, 1});
+    external_statistics_.camera1_used++;
+  }
+  return matches;
 }
 
 void FeatureTracker::RecordLost(const std::vector<std::shared_ptr<Feature>>& previous, const Frame& frame,
