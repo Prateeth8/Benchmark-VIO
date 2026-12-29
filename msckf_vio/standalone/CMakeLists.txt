@@ -7,7 +7,7 @@
 #
 # Needs Eigen 3, SuiteSparse (SPQR, CHOLMOD) and the Boost headers:
 #   apt-get install libeigen3-dev libsuitesparse-dev libboost-dev
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)
 project(msckf_vio_standalone CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
