@@ -5,6 +5,7 @@
 //
 
 #include "Initializer/initial_sfm.h"
+#include <ceres/version.h>
 
 namespace larvio {
 
@@ -241,7 +242,12 @@ bool GlobalSFM::construct(int frame_num, Quaterniond* q, Vector3d* T, int l,
 */
 	//full BA
 	ceres::Problem problem;
+	// Ceres 2.1 replaced LocalParameterization by Manifold and 2.2 removed it.
+#if CERES_VERSION_MAJOR > 2 || (CERES_VERSION_MAJOR == 2 && CERES_VERSION_MINOR >= 1)
+	ceres::Manifold* local_parameterization = new ceres::QuaternionManifold();
+#else
 	ceres::LocalParameterization* local_parameterization = new ceres::QuaternionParameterization();
+#endif
 	//cout << " begin full BA " << endl;
 	for (int i = 0; i < frame_num; i++)       
 	{

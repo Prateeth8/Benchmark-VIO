@@ -1,0 +1,18 @@
+# Python dependencies of the DISK + LightGlue + MAGSAC++ front end and of the
+# evaluation (run on a CUDA machine).
+#
+#   pip install -r requirements.txt
+#
+# scripts/setup_runpod.sh makes the environment with access to the system
+# packages, so the CUDA build of torch a RunPod PyTorch image ships is kept as
+# long as it satisfies the version below. On a bare image install the CUDA
+# wheel first, e.g.
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+
+torch>=2.1                      # GPU tensors, DISK / LightGlue inference
+kornia>=0.7.3                   # DISK detector, LightGlue matcher, bilateral filter
+opencv-python-headless>=4.8     # MAGSAC++ (cv2.USAC_MAGSAC), image I/O
+numpy>=1.24
+tqdm>=4.66
+scipy>=1.10                     # rotations for the trajectory evaluation
+matplotlib>=3.7                 # trajectory plot

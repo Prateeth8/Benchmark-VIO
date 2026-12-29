@@ -79,6 +79,14 @@ class LarVio {
     // Get velocity covariance
     Eigen::Matrix3d getPvel();
 
+    // Time of the current IMU state [s], its biases, and the estimated time
+    // offset between camera and IMU (t_imu = t_cam + td). Used by the app
+    // without a window (app/larvioTracks.cpp) to write the trajectory.
+    double getStateTime() const { return state_server.imu_state.time; }
+    Eigen::Vector3d getGyroBias() const { return state_server.imu_state.gyro_bias; }
+    Eigen::Vector3d getAccBias() const { return state_server.imu_state.acc_bias; }
+    double getTd() const { return state_server.td; }
+
     // Get poses of augmented IMU states
     void getSwPoses(vector<Eigen::Isometry3d>& swPoses);
 

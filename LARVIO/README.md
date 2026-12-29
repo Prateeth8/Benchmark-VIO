@@ -1,4 +1,120 @@
-# LARVIO
+# LARVIO with a DISK + LightGlue + MAGSAC++ front end
+
+This folder is [LARVIO](https://github.com/PetWorm/LARVIO) (commit `6de2330`)
+with a second visual front end. The filter (hybrid MSCKF, initializers, ZUPT,
+online calibration) is unchanged. LARVIO's own README follows below.
+
+```
+cam0 ─> bilateral filter ─> DISK ─> LightGlue ─> MAGSAC++ ─> tracks.bin ─┐
+        (noise adaptive)    (kornia)  (kornia)    (OpenCV)   id -> pixel  │
+                                                                         ▼
+IMU ───────────────────────────────────────────────> larvio_tracks: LARVIO filter
+                                                                         │
+                             estimate.txt (world_from_imu) ─> comparison with GT
+```
+
+| LARVIO's own front end (`src/image_processor.cpp`) | Here |
+|---|---|
+| Shi-Tomasi corners, at most 200, 20 px apart | DISK keypoints; a new track only in a 40 px grid cell without one |
+| pyramidal optical flow, forward and backward | LightGlue matches between consecutive images |
+| ORB descriptor distance, fundamental-matrix RANSAC | essential matrix with MAGSAC++ on calibrated coordinates (1.5 px) |
+| feature message at `pub_frequency` | the same message, built from the tracks (`include/larvio/track_feed.h`) |
+
+The front end is the first one of
+[Basalt-VIO-Kosha](https://github.com/Prateeth8/Basalt-VIO-Kosha)
+(`kosha_vio/frontend.py`) without its stereo part, since LARVIO is monocular.
+The calibration handling and the evaluation are taken from there as well.
+
+## What was added or changed
+
+| File | What |
+|---|---|
+| `learned_frontend/disk_lightglue.py`, `preprocess.py` | the front end |
+| `learned_frontend/tracks_io.py` | track file: per image `track id, x, y` in pixels |
+| `include/larvio/track_feed.h` | reads the track file; builds LARVIO's feature message (position, velocity, first observation of a new feature) with the publishing rule of `ImageProcessor` |
+| `app/larvioTracks.cpp` | `larvio_tracks`: the estimator fed from a track file, no window, writes `estimate.txt` and `states.csv` |
+| `learned_frontend/lamaria.py`, `config/lamaria_base.yaml` | LARVIO configuration of a run from the sequence's `calibration.json`; filter parameters as in `config/euroc.yaml` |
+| `learned_frontend/evaluation.py`, `plotting.py`, `dataset.py` | from Basalt-VIO-Kosha: ATE, rotation error, RTE, RRE, trajectory plot, ASL reader |
+| `run_larvio.py`, `scripts/` | front end, estimator and evaluation in one command; pod setup; the three benchmark runs |
+| `include/larvio/larvio.h` | four getters (state time, biases, time offset) |
+| `src/initial_sfm.cpp` | builds with Ceres 2.1 and later (`Manifold`) as well |
+| `CMakeLists.txt` | C++17, the Pangolin viewer is optional, targets `larvio_tracks` and `test_track_feed` |
+
+## LaMAria calibration
+
+Every LaMAria sequence has its own `calibration.json` (pinhole images, so no
+distortion). `run_larvio.py` writes `<output>/larvio_config.yaml` from it:
+
+- intrinsics and resolution of cam0;
+- `T_cam_imu` = inverse of `cam0.T_b_s` (LARVIO wants IMU frame -> camera
+  frame; `tests/test_frontend_io.py` checks the direction against
+  `config/euroc.yaml`);
+- `imu_rate` from the file, `img_rate` from the image timestamps;
+- the IMU noise model stays LARVIO's (`--imu-noise datasheet` takes the
+  densities of the calibration file instead).
+
+The filter parameters have not been tuned for LaMAria. `--set KEY=VALUE`
+changes one for a run; `noise_feature`, `pub_frequency`, `if_ZUPT_valid` and
+the four `noise_*` IMU values are the first to try. DISK keypoints sit on
+whole pixels, which matters for the two places where LARVIO compares feature
+positions between messages (`zupt_max_feature_dis`, the static initializer).
+
+## Setup on a RunPod pod
+
+```bash
+cd /root
+git clone -b larvio-disk-lightglue https://github.com/Prateeth8/Benchmark-VIO.git
+cd Benchmark-VIO/LARVIO
+bash scripts/setup_runpod.sh
+```
+
+The script installs the system packages (Eigen, Boost, SuiteSparse, Ceres,
+OpenCV), makes the Python environment `.venv`, upgrades pip, installs
+`requirements.txt`, builds `build/larvio_tracks` and runs the tests that need
+no data. `/root` and the system packages do not survive a pod restart: clone
+and run the script again (a few minutes). Results go to `/workspace`.
+
+## Runs
+
+Data: `/workspace/prateeth/lamaria/data/training/<sequence>/{cam0,imu0,calibration.json,gt/pose_gt.txt}`
+(`DATA_ROOT`). Results:
+`/workspace/prateeth/lamaria/benchmark-vio-out/larvio/<sequence>/<run name>/`
+(`OUTPUT_ROOT`).
+
+```bash
+bash scripts/run_benchmark.sh smoke   # simple test: 300 frames of R_01_easy, every stage checked
+bash scripts/run_benchmark.sh 1000    # first 1000 frames of R_01_easy, R_02_easy, R_03_easy
+bash scripts/run_benchmark.sh full    # the complete sequences
+bash scripts/run_benchmark.sh         # all three, one after the other
+```
+
+Each of the last two prints a table (and writes `summary_<run name>.csv`) with,
+per sequence: ATE, rotation error, RTE and RRE after a rigid alignment, the ATE
+and the scale after an alignment with scale, and the share of the ground-truth
+poses that have an estimate.
+
+One sequence, with options:
+
+```bash
+source .venv/bin/activate
+python run_larvio.py R_01_easy --max-frames 1000
+python run_larvio.py R_01_easy --set pub_frequency=20 --run-name pub20
+# the estimator again on the tracks of an earlier run (no GPU needed)
+python run_larvio.py R_01_easy --tracks <earlier run>/tracks.bin --set noise_feature=0.012
+```
+
+Outputs of a run: `tracks.bin`, `frame_stats.csv`, `larvio_config.yaml`,
+`estimate.txt`, `trajectory_tum.txt`, `states.csv`, `backend.log`,
+`metrics.csv`, `metrics_sim3.csv`, `trajectory_plot.png`, `summary.json`.
+
+The evaluation is the one of Basalt-VIO-Kosha: the estimate is interpolated at
+the ground-truth timestamps, aligned (rigid by default), and compared (ATE,
+rotation part of the APE, RTE and RRE over 1 s). The ground-truth frame (cam0
+or IMU) is detected from the orientation error.
+
+---
+
+# LARVIO (upstream README)
 LARVIO is short for Lightweight, Accurate and Robust monocular Visual Inertial Odometry, which is based on hybrid EKF VIO. It is featured by augmenting features with long track length into the filter state of MSCKF by 1D IDP to provide accurate positioning results.
 
 The core algorithm of LARVIO depends on `Eigen`, `Boost`, `Suitesparse`, `Ceres` and `OpenCV`, making the algorithm of good portability. 

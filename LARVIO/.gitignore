@@ -6,3 +6,11 @@ bin/
 .DS_Store
 ros_wrapper/src/CMakeLists.txt
 ros_wrapper/.catkin_workspace
+
+# Python environment and caches
+.venv/
+__pycache__/
+*.py[cod]
+
+# setup and run artefacts
+setup.log
