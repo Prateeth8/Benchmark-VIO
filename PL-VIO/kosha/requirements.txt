@@ -1,0 +1,16 @@
+# Python dependencies of the Kosha front end for PL-VIO (run on a CUDA machine).
+#
+#   pip install -r requirements.txt
+#
+# On a bare image install the CUDA wheel of torch first, e.g.
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+
+torch>=2.1                            # DISK / LightGlue inference
+kornia>=0.7.3                         # DISK detector, LightGlue matcher
+# The contrib build: MAGSAC++ (cv2.USAC_MAGSAC) and the line_descriptor module
+# (LSD + LBD lines). It replaces opencv-python(-headless); do not install both.
+opencv-contrib-python-headless>=4.8
+numpy>=1.24
+scipy>=1.10                           # rotations for the trajectory evaluation
+tqdm>=4.66
+matplotlib>=3.7                       # trajectory plot

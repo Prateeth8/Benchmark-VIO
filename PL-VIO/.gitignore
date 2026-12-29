@@ -2,3 +2,11 @@
 .vscode/
 */.vscode/
 
+
+# Kosha front end (kosha/)
+__pycache__/
+*.pyc
+.venv/
+kosha/bin/
+kosha/build/
+setup.log

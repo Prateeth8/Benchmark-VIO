@@ -11,7 +11,12 @@
 const double FOCAL_LENGTH = 460.0;
 const int WINDOW_SIZE = 10;
 const int NUM_OF_CAM = 1;
-const int NUM_OF_F = 1000;
+// Kosha: 1000 upstream. Size of the estimator's fixed parameter arrays
+// (para_Feature, para_LineFeature); nothing checks it when they are filled.
+// The learned front end keeps more, shorter-lived tracks in the window than
+// KLT, so the arrays are larger and kosha/offline/plvio_offline.cpp stops
+// passing new features before they are full.
+const int NUM_OF_F = 4000;
 const int LINE_MIN_OBS = 5;
 const double LOOP_INFO_VALUE = 50.0;
 //#define DEPTH_PRIOR
