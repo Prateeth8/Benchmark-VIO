@@ -28,7 +28,7 @@
 
 #include <opencv2/core/core.hpp>
 
-#include <ros/ros.h>
+#include "RosCompat.h"
 
 
 namespace RVIO
@@ -51,6 +51,9 @@ public:
     Eigen::VectorXd xk1k1;
     Eigen::MatrixXd Pk1k1;
 
+    // Features that passed the checks of the last update
+    int mnGoodFeats;
+
 private:
 
     double mnCamRate;
@@ -64,10 +67,12 @@ private:
     Eigen::Matrix3d mRci;
     Eigen::Vector3d mtci;
 
+#ifdef RVIO_WITH_ROS
     // Interact with rviz
     ros::NodeHandle mUpdaterNode;
     ros::Publisher mFeatPub;
     double mnPubRate;
+#endif
 };
 
 } // namespace RVIO

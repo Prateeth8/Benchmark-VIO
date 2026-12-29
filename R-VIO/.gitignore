@@ -1,3 +1,9 @@
 CMakeLists.txt.user
 *~
 
+# Kosha additions
+.venv/
+build/
+setup.log
+__pycache__/
+*.pyc

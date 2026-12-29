@@ -18,8 +18,17 @@
 * along with R-VIO. If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <cmath>
+#include <chrono>
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
+#include <iomanip>
+#include <iostream>
 
+#include <Eigen/Geometry>
+
+#ifdef RVIO_WITH_ROS
 #include <boost/thread.hpp>
 
 #include <ros/package.h>
@@ -27,6 +36,7 @@
 #include <nav_msgs/Odometry.h>
 #include <geometry_msgs/PoseStamped.h>
 #include <geometry_msgs/TransformStamped.h>
+#endif
 
 #include "System.h"
 #include "../util/Numerics.h"
@@ -35,13 +45,19 @@
 namespace RVIO
 {
 
+#ifdef RVIO_WITH_ROS
 nav_msgs::Path path;
+#endif
 
 std::ofstream fPoseResults;
 std::ofstream fTimeResults;
 
 
+#ifdef RVIO_WITH_ROS
 System::System(const std::string& strSettingsFile)
+#else
+System::System(const std::string& strSettingsFile, const std::string& strTracksFile, const std::string& strOutputDir)
+#endif
 {
     // Output welcome message
     std::cout << "\n" <<
@@ -80,26 +96,58 @@ System::System(const std::string& strSettingsFile)
     const int bRecordOutputs = fsSettings["INI.RecordOutputs"];
     mbRecordOutputs = bRecordOutputs;
 
+#ifdef RVIO_WITH_ROS
     if (mbRecordOutputs)
     {
         std::string pkg_path = ros::package::getPath("rvio");
         fPoseResults.open(pkg_path+"/stamped_pose_ests.dat", std::ofstream::out);
         fTimeResults.open(pkg_path+"/time_cost.dat", std::ofstream::out);
     }
+#else
+    // The results are always recorded here.
+    mbRecordOutputs = true;
+
+    fPoseResults.open((strOutputDir+"/estimate.txt").c_str(), std::ofstream::out);
+    fTimeResults.open((strOutputDir+"/states.csv").c_str(), std::ofstream::out);
+    if (!fPoseResults.is_open() || !fTimeResults.is_open())
+    {
+        ROS_ERROR("Failed to open the output files in: %s", strOutputDir.c_str());
+        exit(-1);
+    }
+
+    fTimeResults << "timestamp_ns,px,py,pz,qx,qy,qz,qw,vx,vy,vz,bgx,bgy,bgz,bax,bay,baz,"
+                 << "observed,tracked,new,lost,for_update,used,front_ms,filter_ms\n";
+
+    mbHasDiverged = false;
+    mnPoses = 0;
+    mLastPosition.setZero();
+#endif
 
     mnThresholdAngle = fsSettings["INI.nThresholdAngle"];
     mnThresholdDispl = fsSettings["INI.nThresholdDispl"];
+
+    // Optional (0 if absent)
+    mnInitVelSigma = fsSettings["INI.nSigmaVel"];
+    mnInitGravitySigma = fsSettings["INI.nSigmaGravity"];
 
     mbIsMoving = false;
     mbIsReady = false;
 
     mpInputBuffer = new InputBuffer();
+#ifdef RVIO_WITH_ROS
     mpTracker = new Tracker(fsSettings);
+#else
+    mpTracker = new TrackReader(fsSettings);
+    if (!mpTracker->Load(strTracksFile))
+        exit(-1);
+#endif
     mpUpdater = new Updater(fsSettings);
     mpPreIntegrator = new PreIntegrator(fsSettings);
 
+#ifdef RVIO_WITH_ROS
     mPathPub = mSystemNode.advertise<nav_msgs::Path>("/rvio/trajectory", 1);
     mOdomPub = mSystemNode.advertise<nav_msgs::Odometry>("/rvio/odometry", 1);
+#endif
 }
 
 
@@ -167,6 +215,28 @@ void System::initialize(const Eigen::Vector3d& w, const Eigen::Vector3d& a,
     Pkk(21,21) = nImuData*dt*pow(msigmaAccelBias,2); // ba
     Pkk(22,22) = nImuData*dt*pow(msigmaAccelBias,2);
     Pkk(23,23) = nImuData*dt*pow(msigmaAccelBias,2);
+
+    // A start in motion: the velocity is not zero and the mean acceleration
+    // is not the gravity alone.
+    if (mnInitGravitySigma>0)
+    {
+        for (int i=6; i<9; ++i)
+            Pkk(i,i) = std::max(Pkk(i,i), pow(mnInitGravitySigma,2));
+    }
+    if (mnInitVelSigma>0)
+    {
+        for (int i=15; i<18; ++i)
+            Pkk(i,i) = pow(mnInitVelSigma,2);
+    }
+
+#ifndef RVIO_WITH_ROS
+    std::cout << "Initialized with " << nImuData << " IMU sample(s)"
+              << (nImuData>1 ? " taken at rest" : " (in motion from the start: no bias estimate)") << "\n"
+              << "  gravity direction in the IMU frame: " << g.transpose() << "\n"
+              << "  mean acceleration norm [m/s^2]: " << a.norm() << "\n"
+              << "  gyroscope bias [rad/s]: " << Eigen::Vector3d(xkk.block(20,0,3,1)).transpose() << "\n"
+              << "  accelerometer bias [m/s^2]: " << Eigen::Vector3d(xkk.block(23,0,3,1)).transpose() << std::endl;
+#endif
 }
 
 
@@ -250,14 +320,18 @@ void System::MonoVIO()
 
     nImageCountAfterInit++;
 
-    ros::WallTime t1, t2, t3;
+    std::chrono::steady_clock::time_point t1, t2, t3;
 
-    t1 = ros::WallTime::now();
+    t1 = std::chrono::steady_clock::now();
 
     /* Visual tracking */
+#ifdef RVIO_WITH_ROS
     mpTracker->track(pMeasurements.first->Image, pMeasurements.second);
+#else
+    mpTracker->track(pMeasurements.first->Timestamp);
+#endif
 
-    t2 = ros::WallTime::now();
+    t2 = std::chrono::steady_clock::now();
 
     /* Propagation */
     mpPreIntegrator->propagate(xkk, Pkk, pMeasurements.second);
@@ -272,6 +346,8 @@ void System::MonoVIO()
     }
     else
     {
+        mpUpdater->mnGoodFeats = 0;
+
         xkk = mpPreIntegrator->xk1k;
         Pkk = mpPreIntegrator->Pk1k;
     }
@@ -364,8 +440,12 @@ void System::MonoVIO()
     xkk.block(10,0,4,1) = Eigen::Vector4d(0,0,0,1);
     xkk.block(14,0,3,1) = Eigen::Vector3d(0,0,0);
 
-    t3 = ros::WallTime::now();
+    t3 = std::chrono::steady_clock::now();
 
+    const double nFrontMs = std::chrono::duration<double,std::milli>(t2-t1).count();
+    const double nFilterMs = std::chrono::duration<double,std::milli>(t3-t2).count();
+
+#ifdef RVIO_WITH_ROS
     if (mbRecordOutputs)
     {
         fPoseResults << std::setprecision(19) << pMeasurements.first->Timestamp << " "
@@ -374,15 +454,55 @@ void System::MonoVIO()
         fPoseResults.flush();
 
         fTimeResults << nImageCountAfterInit << std::setprecision(19) << " "
-                     << 1e3*(t2.toSec()-t1.toSec()) << " "
-                     << 1e3*(t3.toSec()-t2.toSec()) << "\n";
+                     << nFrontMs << " "
+                     << nFilterMs << "\n";
         fTimeResults.flush();
     }
+#else
+    if (!xkk.allFinite() || !Pkk.allFinite() || pGk.norm()>1e6)
+    {
+        if (!mbHasDiverged)
+            std::cerr << "The state is not finite any more (image " << nImageCountAfterInit
+                      << " after the initialization): the filter has diverged." << std::endl;
+        mbHasDiverged = true;
+        return;
+    }
+
+    // Orientation of the IMU in the world frame {G} as a Hamilton quaternion.
+    // qkG is the JPL quaternion of the rotation from {G} to the IMU frame.
+    const Eigen::Matrix3d RGk = QuatToRot(qkG).transpose();
+    Eigen::Quaterniond qGk(RGk);
+    qGk.normalize();
+
+    long long nTimestampNs = mpTracker->mnLastTimestampNs;
+    if (nTimestampNs<0)
+        nTimestampNs = std::llround(1e9*pMeasurements.first->Timestamp);
+
+    fPoseResults << nTimestampNs << std::setprecision(9) << std::fixed << " "
+                 << pGk(0) << " " << pGk(1) << " " << pGk(2) << " "
+                 << qGk.x() << " " << qGk.y() << " " << qGk.z() << " " << qGk.w() << "\n";
+    fPoseResults.flush();
+
+    fTimeResults << nTimestampNs << std::setprecision(9) << std::fixed;
+    fTimeResults << "," << pGk(0) << "," << pGk(1) << "," << pGk(2)
+                 << "," << qGk.x() << "," << qGk.y() << "," << qGk.z() << "," << qGk.w();
+    for (int i=17; i<26; ++i)
+        fTimeResults << "," << xkk(i); // vk (in the IMU frame), bg, ba
+    fTimeResults << "," << mpTracker->mnObserved << "," << mpTracker->mnTracked
+                 << "," << mpTracker->mnNew << "," << mpTracker->mnLost
+                 << "," << mpTracker->mvFeatTypesForUpdate.size() << "," << mpUpdater->mnGoodFeats
+                 << std::setprecision(3) << "," << nFrontMs << "," << nFilterMs << "\n";
+    fTimeResults.flush();
+
+    mnPoses++;
+    mLastPosition = pGk;
+#endif
 
     ROS_INFO("qkG: %5f, %5f, %5f, %5f", qkG(0), qkG(1), qkG(2), qkG(3));
     ROS_INFO("pGk: %5f, %5f, %5f\n", pGk(0), pGk(1), pGk(2));
 
 
+#ifdef RVIO_WITH_ROS
     /* Interact with ROS rviz */
     // Broadcast tf message
     geometry_msgs::TransformStamped transformStamped;
@@ -434,6 +554,7 @@ void System::MonoVIO()
     mPathPub.publish(path);
 
     usleep(1000);
+#endif
 }
 
 } //namespace RVIO

@@ -22,7 +22,9 @@
 
 #include <opencv2/core/eigen.hpp>
 
+#ifdef RVIO_WITH_ROS
 #include <visualization_msgs/Marker.h>
+#endif
 
 #include "Updater.h"
 #include "../util/Numerics.h"
@@ -31,9 +33,11 @@
 namespace RVIO
 {
 
+#ifdef RVIO_WITH_ROS
 static int cloud_id = 0;
 std_msgs::ColorRGBA colorLandmark;
 geometry_msgs::Vector3 scaleLandmark;
+#endif
 
 Updater::Updater(const cv::FileStorage& fsSettings)
 {
@@ -55,6 +59,9 @@ Updater::Updater(const cv::FileStorage& fsSettings)
     xk1k1.setZero(26,1);
     Pk1k1.setZero(24,24);
 
+    mnGoodFeats = 0;
+
+#ifdef RVIO_WITH_ROS
     mFeatPub = mUpdaterNode.advertise<visualization_msgs::Marker>("/rvio/landmarks", 1);
     mnPubRate = fsSettings["Landmark.nPubRate"];
 
@@ -66,6 +73,7 @@ Updater::Updater(const cv::FileStorage& fsSettings)
     colorLandmark.r = 0;
     colorLandmark.b = 1;
     colorLandmark.g = 0;
+#endif
 }
 
 
@@ -74,6 +82,7 @@ void Updater::update(Eigen::VectorXd& xk1k,
                      std::vector<unsigned char>& vFeatTypesForUpdate,
                      std::vector<std::list<cv::Point2f> >& vlFeatMeasForUpdate)
 {
+#ifdef RVIO_WITH_ROS
     // Interact with ROS rviz
     visualization_msgs::Marker cloud;
     cloud.header.frame_id = "imu";
@@ -85,6 +94,7 @@ void Updater::update(Eigen::VectorXd& xk1k,
     cloud.lifetime = ros::Duration(1/mnPubRate);
     cloud.action = visualization_msgs::Marker::ADD;
     cloud.type = visualization_msgs::Marker::POINTS;
+#endif
 
     // Number of features
     int nFeat = (int)vFeatTypesForUpdate.size();
@@ -427,6 +437,7 @@ void Updater::update(Eigen::VectorXd& xk1k,
             nRowCount += nDOF;
             nGoodFeatCount++;
 
+#ifdef RVIO_WITH_ROS
             if (rho>0)
             {
                 // Feature visualization (rviz)
@@ -446,6 +457,7 @@ void Updater::update(Eigen::VectorXd& xk1k,
                 feat.z = pfk(2);
                 cloud.points.push_back(feat);
             }
+#endif
         }
         else
         {
@@ -454,8 +466,12 @@ void Updater::update(Eigen::VectorXd& xk1k,
         }
     }
 
+#ifdef RVIO_WITH_ROS
     // Visualize features in rviz
     mFeatPub.publish(cloud);
+#endif
+
+    mnGoodFeats = nGoodFeatCount;
 
     if (nGoodFeatCount>2)
     {
