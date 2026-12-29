@@ -21,6 +21,7 @@ def main():
     p.add_argument('--cmake',default='cmake')
     p.add_argument('--ninja',default='ninja')
     p.add_argument('--resume',action='store_true')
+    p.add_argument('--jobs',type=int,default=1,help='Compile workers; the measured release build used 1 (about 4 GiB per worker)')
     a=p.parse_args()
     manifest=json.loads((ROOT/'native/source_manifest.json').read_text())
     repo=a.source_repo.resolve();work=a.work.resolve();source=work/'source';build=work/'build';runtime=work/'runtime'
@@ -48,7 +49,8 @@ def main():
              '-DVCPKG_INSTALLED_DIR='+str(deps),
              '-DVCPKG_MANIFEST_INSTALL='+('OFF' if a.deps_prefix else 'ON')]
     subprocess.run(command,check=True)
-    subprocess.run([a.cmake,'--build',str(build),'--target','basalt_vio','-j1'],check=True)
+    if a.jobs<1:raise ValueError('jobs must be positive')
+    subprocess.run([a.cmake,'--build',str(build),'--target','basalt_vio','-j'+str(a.jobs)],check=True)
     runtime.mkdir(exist_ok=True)
     for name in ('basalt_vio','libbasalt.so'):shutil.copy2(build/name,runtime/name)
     for name in ('reader.cpp','mono_euroc.h'):shutil.copy2(ROOT/'native'/name,runtime/name)
@@ -62,7 +64,7 @@ def main():
                 source_manifest_sha256=digest(ROOT/'native/source_manifest.json'),source_pins_sha256=digest(work/'source_pins.json'),
                 historical_binary_identity={name:digest(runtime/name)==sha for name,sha in manifest['reference_binary_sha256'].items()},
                 dependency_mode='existing prefix, offline' if a.deps_prefix else 'pinned vcpkg source build',
-                commands=[command,cmd],note='Scientific pose parity must be checked separately; compiler/path differences can change binary hashes.')
+                commands=[command,cmd],compile_jobs=a.jobs,note='Scientific pose parity must be checked separately; compiler/path differences can change binary hashes.')
     (runtime/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
     print('NATIVE_BUILD_COMPLETE '+str(runtime),flush=True)
 

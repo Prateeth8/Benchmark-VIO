@@ -32,6 +32,25 @@ pinned upstream Basalt commit and the historical patch used in the experiments;
 build dependencies have their own licenses. The Python tools use paths relative
 to this repository and accept external data/runtime paths.
 
+## Benchmark-VIO addition: DISK + LightGlue + MAGSAC++ front end
+
+This copy adds a learned front end for the Benchmark-VIO comparison. DISK
+keypoints are matched with LightGlue and verified with MAGSAC++ in Python
+(`learned_frontend/`); the estimator reads the resulting tracks in place of its
+own optical flow, through the track-file input the patched Basalt already has.
+No native source was changed, and the release configuration below
+(`configs/mono.json`) and its measured results are untouched.
+
+```sh
+bash scripts/setup_runpod.sh           # environment and native build, once
+bash scripts/run_benchmark.sh smoke    # simple test
+bash scripts/run_benchmark.sh small    # first 1000 images of R_01_easy, compared with the ground truth
+bash scripts/run_benchmark.sh full     # R_01_easy, R_02_easy, R_03_easy, compared with the ground truth
+```
+
+See [docs/disk_lightglue_frontend.md](docs/disk_lightglue_frontend.md). This
+front end has not been run on data yet; no result for it is claimed here.
+
 ## Measured training results
 
 These are **training results, not main-test leaderboard scores**. Each category

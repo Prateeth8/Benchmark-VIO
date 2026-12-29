@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# native_klt: Basalt's own optical flow; disk_lightglue: tracks from scripts/make_tracks.py
+FRONTENDS = ('native_klt', 'disk_lightglue')
 
 
 def digest(path):
@@ -22,6 +24,12 @@ def read_policy(path):
     policy = json.loads(Path(path).read_text())
     if policy['camera'] != 'cam0' or policy['imu'] != 'imu0':
         raise ValueError('This release supports only cam0 + imu0')
-    if not policy['factory_rectification']:
+    # The frozen release policy (configs/mono.json) has no 'frontend' entry and
+    # requires factory IMU rectification. Benchmark policies name their front
+    # end and state how the IMU samples may be corrected.
+    frontend = policy.get('frontend', 'native_klt')
+    if frontend not in FRONTENDS:
+        raise ValueError(f'Unknown front end in policy: {frontend}')
+    if not policy['factory_rectification'] and policy.get('imu_correction') != 'optional':
         raise ValueError('The frozen policy requires factory IMU rectification')
     return policy

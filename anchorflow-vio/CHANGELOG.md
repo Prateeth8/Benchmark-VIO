@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Benchmark-VIO: DISK + LightGlue + MAGSAC++ front end (`learned_frontend/`,
+  `scripts/make_tracks.py`), fed to the unchanged estimator through its
+  track-file input (`run_sequence.py --tracks`); input preparation for the
+  Basalt-VIO-Kosha data layout and calibration (`prepare_lamaria_input.py`);
+  ground-truth comparison (`evaluate_gt.py`); pod setup and staged runs
+  (`setup_runpod.sh`, `run_benchmark.sh`). Not yet run on data.
+- `build_native.py --jobs N` (default 1, as before).
 - Fix preparation of full recordings whose IMU ends a fraction of one image
   period before the last camera frame; retain exact historical sensor samples
   and report the gap. Version 0.1.0's strict endpoint check rejected full Short19.
