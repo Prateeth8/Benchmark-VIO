@@ -35,7 +35,7 @@ FORMAT_VERSION = 1
 
 FRAME_COLUMNS = [
     "index", "timestamp_ns", "detected", "matched", "tracked", "new", "points",
-    "track_age_median", "magsac", "lines_detected", "lines_tracked", "lines",
+    "track_age_median", "ransac", "lines_detected", "lines_tracked", "lines",
     "point_ms", "line_ms",
 ]
 
@@ -142,7 +142,7 @@ def extract_features(
             writer.writerow([
                 k, t_ns, pts.num_detected, pts.num_matched, pts.num_tracked, pts.num_new,
                 len(pts.ids), f"{float(np.median(pts.ages)) if len(pts.ages) else 0:.1f}",
-                int(pts.magsac_used), line_stats[0], line_stats[1], len(line_ids),
+                int(pts.ransac_used), line_stats[0], line_stats[1], len(line_ids),
                 f"{1e3 * (t1 - t0):.2f}", f"{1e3 * (t2 - t1):.2f}",
             ])
             if bar is not None:
@@ -189,7 +189,7 @@ def describe(rows) -> Dict[str, float]:
         "tracked_median": med("tracked", later),
         "matched_median": med("matched", later),
         "track_age_median": med("track_age_median"),
-        "magsac_frames": int(col("magsac").sum()) if rows else 0,
+        "ransac_frames": int(col("ransac").sum()) if rows else 0,
         "lines_median": med("lines"),
         "lines_tracked_median": med("lines_tracked", later),
         "point_ms_median": med("point_ms"),

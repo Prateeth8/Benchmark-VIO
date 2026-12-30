@@ -1,17 +1,12 @@
 """Geometric verification of the matches between two consecutive images: an
 essential matrix estimated robustly, whose inliers continue their tracks.
 
-Two estimators:
-
-``superansac``  SupeRANSAC (Barath et al., 2025; github.com/danini/superansac,
-                Python module ``pysuperansac`` built by scripts/setup_pod.sh).
-                Called as in its essential-matrix example: PROSAC sampling in
-                the order of the match confidence, MAGSAC scoring, nested
-                RANSAC as local optimization, least squares at the end.
-``magsac``      MAGSAC++ of OpenCV (``cv2.USAC_MAGSAC``), the estimator of the
-                first front end; needs nothing beyond OpenCV.
-
-Both take pixel positions, the camera matrix and a threshold in pixels.
+The estimator is SupeRANSAC (Barath et al., 2025; github.com/danini/superansac,
+Python module ``pysuperansac`` built by scripts/setup_pod.sh), called as in its
+essential-matrix example: PROSAC sampling in the order of the match
+confidence, MAGSAC scoring, nested RANSAC as local optimization, least squares
+at the end. It takes pixel positions, the camera matrix and a threshold in
+pixels.
 """
 
 from __future__ import annotations
@@ -21,14 +16,9 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from .tracks import magsac_inliers
-
-METHODS = ("superansac", "magsac")
-
 
 @dataclass
 class RansacConfig:
-    method: str = "superansac"
     threshold_px: float = 1.5
     confidence: float = 0.999
     min_iterations: int = 100
@@ -107,9 +97,4 @@ def verify_matches(
     n = len(px_a)
     if n < cfg.min_matches:
         return np.ones(n, dtype=bool), False
-    if cfg.method == "superansac":
-        return _superansac_inliers(px_a, px_b, K, size, cfg, scores)
-    if cfg.method == "magsac":
-        return magsac_inliers(px_a, px_b, K, cfg.threshold_px, cfg.confidence,
-                              cfg.max_iterations, cfg.min_matches)
-    raise ValueError(f"unknown robust estimator {cfg.method!r}; known: {METHODS}")
+    return _superansac_inliers(px_a, px_b, K, size, cfg, scores)

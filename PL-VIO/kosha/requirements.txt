@@ -1,21 +1,18 @@
-# Python dependencies of the learned front ends for PL-VIO (run on a CUDA machine).
+# Python dependencies of the Efficient LoFTR + SupeRANSAC front end for PL-VIO
+# (run on a CUDA machine).
 #
 #   pip install -r requirements.txt
 #
-# scripts/setup_pod.sh installs these and, from their repositories, the two
-# packages that are not on PyPI:
-#   lightglue      github.com/cvg/LightGlue      ALIKED + LightGlue (Algorithm 2)
-#   pysuperansac   github.com/danini/superansac  SupeRANSAC (C++ build)
-# XFeat + LighterGlue (Algorithm 1) is fetched by torch.hub at the first run.
+# scripts/setup_pod.sh installs these and builds pysuperansac (SupeRANSAC,
+# github.com/danini/superansac), which is not on PyPI.
 #
 # On a bare image install the CUDA wheel of torch first, e.g.
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 
 torch>=2.1
-torchvision>=0.16                     # ALIKED (deformable convolution)
-kornia>=0.7.3                         # LightGlue used by XFeat's LighterGlue; DISK
+torchvision>=0.16                     # image processing of transformers
 transformers>=4.54,<5                 # Efficient LoFTR (zju-community/efficientloftr)
-# The contrib build: the line_descriptor module (LSD + LBD lines) and MAGSAC++.
+# The contrib build: the line_descriptor module (LSD + LBD lines).
 # It replaces opencv-python(-headless); do not install both.
 opencv-contrib-python-headless>=4.8
 numpy>=1.24

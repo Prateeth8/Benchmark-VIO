@@ -211,7 +211,7 @@ class SemiDenseMatcher:
                 f"{shift} px gives a median error of {report['coarse']['median_px']:.1f} px "
                 f"({report['coarse']['matches']} matches; at most {coarse_limit + 2.0:.1f} px expected). "
                 "The match indices of this transformers version are not what kosha_plvio/eloftr.py "
-                "assumes. Use --frontend xfeat or aliked, or pin transformers==4.57.6."
+                "assumes. Pin transformers==4.57.6."
             )
         else:
             report["selected"] = ("fine" if fine_ok else "coarse") if self.positions == "auto" else self.positions

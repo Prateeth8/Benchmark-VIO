@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""PL-VIO with a learned point front end on LaMAria sequences.
+"""PL-VIO on LaMAria sequences with Efficient LoFTR + SupeRANSAC as its point
+front end.
 
-    python run_plvio.py R_01_easy --frontend xfeat      Algorithm 1: XFeat + LighterGlue -> SupeRANSAC
-    python run_plvio.py R_01_easy --frontend aliked     Algorithm 2: ALIKED + LightGlue  -> SupeRANSAC
-    python run_plvio.py R_01_easy --frontend eloftr     Algorithm 3: Efficient LoFTR     -> SupeRANSAC
-    python run_plvio.py R_01_easy --frontend klt        PL-VIO's own point tracker (baseline)
+    python run_plvio.py R_01_easy                       one sequence
     python run_plvio.py R_01_easy R_02_easy             several sequences
     python run_plvio.py R_01_easy --max-frames 1000     first 1000 images
 
@@ -17,9 +15,9 @@ Explicit paths instead of a tag:
     python run_plvio.py --dataset-path <asl dir> --calib <calibration.json> \
         --gt <pose file> --output <dir>
 
-Three stages; only the first differs between the algorithms:
-  1. front end   points: one of the algorithms above; lines: LSD + LBD as in
-                 PL-VIO. Written to a feature file.
+Three stages; only the points of the first differ from PL-VIO:
+  1. front end   points: Efficient LoFTR matches verified by SupeRANSAC;
+                 lines: LSD + LBD as in PL-VIO. Written to a feature file.
   2. estimator   PL-VIO's sliding-window optimizer (C++, plvio_offline) reads
                  the feature file and the IMU samples.
   3. evaluate    ATE, APE rotation, RTE, RRE against the ground truth, with the
@@ -69,7 +67,6 @@ EXIT_NOT_INITIALIZED = 3
 # PL-VIO's configurations stop the sliding-window solver after 8 iterations to
 # stay real time. Offline there is no such limit.
 DEFAULT_ITERATIONS = 30
-LEARNED = ("xfeat", "aliked", "eloftr", "disk")
 
 
 class NotInitialized(RuntimeError):
@@ -127,19 +124,10 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--io-workers", type=int, default=16, help="threads reading images ahead")
 
     g = p.add_argument_group("front end")
-    g.add_argument("--frontend", choices=["xfeat", "aliked", "eloftr", "disk", "klt"],
-                   default="xfeat",
-                   help="xfeat: XFeat + LighterGlue; aliked: ALIKED + LightGlue; eloftr: "
-                        "Efficient LoFTR; disk: DISK + LightGlue (first front end); klt: "
-                        "PL-VIO's own point tracker (KLT + RANSAC), for the baseline")
-    g.add_argument("--ransac", choices=["superansac", "magsac"], default="superansac",
-                   help="robust essential matrix that verifies the matches (not used by klt)")
     g.add_argument("--ransac-px", type=float, default=1.5,
                    help="inlier threshold of the robust estimator [px]")
     g.add_argument("--lines", choices=["lsd", "none"], default="lsd",
                    help="lsd: PL-VIO's line features (LSD + LBD); none: points only")
-    g.add_argument("--max-detections", type=int, default=1024,
-                   help="keypoints per image (xfeat, aliked, disk)")
     g.add_argument("--grid-size", type=int, default=40,
                    help="new tracks: one per empty cell of this size [px]")
     g.add_argument("--max-tracks", type=int, default=300,
@@ -210,21 +198,12 @@ def frontend_settings(args, calib, first_image_ns: int):
     from kosha_plvio.lines import LineConfig
     from kosha_plvio.ransac import RansacConfig
 
-    ransac = RansacConfig(method=args.ransac, threshold_px=args.ransac_px)
-    if args.frontend == "klt":
-        from kosha_plvio.klt import KltConfig
-        point_cfg = KltConfig()
-    elif args.frontend == "eloftr":
-        from kosha_plvio.frontend_eloftr import EloftrConfig
-        point_cfg = EloftrConfig(grid_size=args.grid_size, max_tracks=args.max_tracks,
-                                 ransac=ransac)
-    else:
-        from kosha_plvio.frontend import FrontendConfig
-        point_cfg = FrontendConfig(
-            detector=args.frontend, max_detections=args.max_detections,
-            grid_size=args.grid_size, max_tracks=args.max_tracks, ransac=ransac)
+    from kosha_plvio.frontend_eloftr import EloftrConfig
+
+    point_cfg = EloftrConfig(grid_size=args.grid_size, max_tracks=args.max_tracks,
+                             ransac=RansacConfig(threshold_px=args.ransac_px))
     return {
-        "frontend": args.frontend,
+        "frontend": "eloftr",
         "points": asdict(point_cfg),
         "lines": asdict(LineConfig()) if args.lines == "lsd" else None,
         "stride": args.stride,
@@ -238,39 +217,26 @@ def features_dir(args, settings: dict, out_root_for_tag: Path) -> Path:
         return Path(args.features_dir)
     key = hashlib.sha1(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:8]
     lines = "lines" if settings["lines"] else "nolines"
-    return out_root_for_tag / f"_features_{args.frontend}_{lines}_{key}"
+    return out_root_for_tag / f"_features_eloftr_{lines}_{key}"
 
 
 def run_frontend(args, dataset, calib, indices, work_dir: Path, settings: dict, point_cfg) -> None:
     import cv2
 
-    cv2.setRNGSeed(0)  # RANSAC sampling of OpenCV: repeatable runs
-    if args.frontend == "klt":
-        from kosha_plvio.klt import KltFrontend
+    cv2.setRNGSeed(0)
+    import torch
+    from kosha_plvio.frontend_eloftr import EloftrFrontend
+    from kosha_plvio.ransac import superansac_available
 
-        frontend = KltFrontend(calib, point_cfg)
-        print(f"front end: {frontend.name}")
-    else:
-        import torch
-        from kosha_plvio.ransac import superansac_available
-
-        if args.ransac == "superansac" and not superansac_available():
-            raise SystemExit(
-                "SupeRANSAC (Python module pysuperansac) is not installed in this environment.\n"
-                f"Install it with:  bash {HERE / 'scripts' / 'setup_pod.sh'}\n"
-                "or run with --ransac magsac (MAGSAC++ of OpenCV).")
-        torch.manual_seed(0)
-        if args.frontend == "eloftr":
-            from kosha_plvio.frontend_eloftr import EloftrFrontend
-
-            frontend = EloftrFrontend(calib, point_cfg, args.device)
-        else:
-            from kosha_plvio.frontend import LearnedFrontend
-
-            frontend = LearnedFrontend(calib, point_cfg, args.device)
-        print(f"front end: {frontend.name} on {frontend.device}")
-        if frontend.device.type != "cuda":
-            print("WARNING: no GPU visible to torch; the networks run on the CPU (slow)")
+    if not superansac_available():
+        raise SystemExit(
+            "SupeRANSAC (Python module pysuperansac) is not installed in this environment.\n"
+            f"Install it with:  bash {HERE / 'scripts' / 'setup_pod.sh'}")
+    torch.manual_seed(0)
+    frontend = EloftrFrontend(calib, point_cfg, args.device)
+    print(f"front end: {frontend.name} on {frontend.device}")
+    if frontend.device.type != "cuda":
+        print("WARNING: no GPU visible to torch; the network runs on the CPU (slow)")
     tracker = None
     if args.lines == "lsd":
         from kosha_plvio.lines import LineTracker
@@ -461,7 +427,7 @@ def run_sequence(args: argparse.Namespace) -> None:
     with open(out_dir / "run_config.json", "w") as f:
         json.dump({"command": " ".join(shlex.quote(a) for a in sys.argv), "options": vars(args)},
                   f, indent=2)
-    summary = {"frontend": args.frontend, "ransac": args.ransac if args.frontend in LEARNED else None,
+    summary = {"frontend": "eloftr", "ransac": "superansac",
                "lines": args.lines, "imu_noise": args.imu_noise}
 
     def save_summary():
@@ -523,9 +489,8 @@ def run_sequence(args: argparse.Namespace) -> None:
           f"{info['tracked_median']:.0f} tracked from the previous image "
           f"(of {info['matched_median']:.0f} matches); median track age "
           f"{info['track_age_median']:.0f} images")
-    if args.frontend in LEARNED:
-        print(f"outlier rejection: {'SupeRANSAC' if args.ransac == 'superansac' else 'MAGSAC++'} "
-              f"on {info['magsac_frames']} of {max(num_frames - 1, 1)} image pairs")
+    print(f"outlier rejection: SupeRANSAC on {info['ransac_frames']} of "
+          f"{max(num_frames - 1, 1)} image pairs")
     if args.lines == "lsd":
         print(f"lines per image: median {info['lines_median']:.0f}, "
               f"{info['lines_tracked_median']:.0f} tracked from the previous image")
@@ -690,7 +655,7 @@ def run_sequence(args: argparse.Namespace) -> None:
     ate = result.metrics["ATE"]
     plot_trajectories(
         str(out_dir / "trajectory_plot.png"), result.est_aligned[e_sel], gt.pos[g_sel],
-        title=(f"PL-VIO, point front end {args.frontend}, lines {args.lines}: estimate vs "
+        title=(f"PL-VIO, Efficient LoFTR + SupeRANSAC points, lines {args.lines}: estimate vs "
                f"ground truth ({args.align} aligned)  -  ATE rmse {ate['rmse']:.3f} m, "
                f"median {ate['median']:.3f} m"))
     save_summary()

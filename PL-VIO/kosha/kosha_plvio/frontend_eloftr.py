@@ -96,7 +96,7 @@ class EloftrFrontend:
         self.matcher = SemiDenseMatcher(
             device=device, amp=self.cfg.amp, positions=self.cfg.positions, border=self.cfg.border)
         self.device = self.matcher.device
-        self._estimator = "SupeRANSAC" if self.cfg.ransac.method == "superansac" else "MAGSAC++"
+        self._estimator = "SupeRANSAC"
         self.name = f"Efficient LoFTR + {self._estimator}"
         self._tested = False
         self._prev_gray: Optional[np.ndarray] = None
@@ -173,4 +173,4 @@ class EloftrFrontend:
         return PointObservations(
             ids=self._ids.copy(), points=self._pts.copy(), ages=self._ages.copy(),
             num_detected=num_detected, num_matched=num_matched, num_tracked=num_tracked,
-            num_new=num_new, magsac_used=verified)
+            num_new=num_new, ransac_used=verified)

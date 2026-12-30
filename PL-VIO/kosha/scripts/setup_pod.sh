@@ -7,8 +7,8 @@
 #
 #   1. system packages (compiler, CMake, Eigen, OpenCV, glog, Boost),
 #   2. Python environment <repo>/PL-VIO/.venv: created, pip upgraded,
-#      requirements installed; then LightGlue (ALIKED) and SupeRANSAC from
-#      their repositories, and the network weights fetched once,
+#      requirements installed; then SupeRANSAC from its repository,
+#      and the network weights fetched once,
 #   3. Ceres Solver: the system package if it is older than 2.2, otherwise
 #      Ceres 2.1.0 built into $DEPS_DIR (PL-VIO needs ceres::LocalParameterization,
 #      which 2.2 removed),
@@ -73,12 +73,6 @@ python -m pip install -r "$KOSHA/requirements.txt"
 
 mkdir -p "$SRC" "$PREFIX"
 
-echo "--- LightGlue (ALIKED + LightGlue)"
-# --no-deps: its dependencies are in requirements.txt already, except
-# opencv-python, which would overwrite the contrib build (line_descriptor).
-python -c "import lightglue" 2>/dev/null \
-  || python -m pip install --no-deps "git+https://github.com/cvg/LightGlue.git"
-
 # One OpenCV only: the contrib headless build of requirements.txt.
 if python -m pip show opencv-python >/dev/null 2>&1 \
    || python -m pip show opencv-python-headless >/dev/null 2>&1 \
@@ -132,34 +126,28 @@ if ! python -c "import pysuperansac" 2>/dev/null; then
 fi
 
 python - <<'PYEOF'
-import cv2, kornia, torch, torchvision, transformers
+import cv2, torch, torchvision, transformers
 print("torch", torch.__version__, "| cuda available:", torch.cuda.is_available(),
-      "| kornia", kornia.__version__, "| transformers", transformers.__version__,
+      "| transformers", transformers.__version__,
       "| opencv", cv2.__version__)
-assert hasattr(cv2, "USAC_MAGSAC"), "this OpenCV has no MAGSAC++"
 assert hasattr(cv2, "line_descriptor"), (
     "cv2 has no line_descriptor module: another OpenCV wheel shadows "
     "opencv-contrib-python-headless (pip uninstall opencv-python opencv-python-headless, "
     "then pip install --force-reinstall opencv-contrib-python-headless)")
-import lightglue, pysuperansac
+import pysuperansac
 s = pysuperansac.RANSACSettings()
 s.sampler = pysuperansac.SamplerType.PROSAC
 s.scoring = pysuperansac.ScoringType.MAGSAC
 s.local_optimization = pysuperansac.LocalOptimizationType.NestedRANSAC
 s.final_optimization = pysuperansac.LocalOptimizationType.LSQ
-print("lightglue and pysuperansac import; SupeRANSAC settings as used by kosha_plvio/ransac.py exist")
+print("pysuperansac imports; SupeRANSAC settings as used by kosha_plvio/ransac.py exist")
 if not torch.cuda.is_available():
-    print("WARNING: torch does not see a GPU; the front ends would run on the CPU (slow)")
+    print("WARNING: torch does not see a GPU; the front end would run on the CPU (slow)")
 PYEOF
 
 if [ "${SKIP_WEIGHTS:-0}" != 1 ]; then
-  echo "--- network weights (XFeat + LighterGlue, ALIKED + LightGlue, Efficient LoFTR)"
+  echo "--- network weights (Efficient LoFTR)"
   (cd "$KOSHA" && python - <<'PYEOF'
-from kosha_plvio.backends import make_backend
-for name in ("xfeat", "aliked"):
-    backend = make_backend(name)
-    print("loaded:", backend.name, "on", backend.device)
-    del backend
 from kosha_plvio.eloftr import SemiDenseMatcher
 m = SemiDenseMatcher()
 print("loaded: Efficient LoFTR on", m.device)
@@ -221,7 +209,7 @@ cat <<EOT
 Done. Next:
   source $VENV/bin/activate
   cd $KOSHA
-  bash scripts/run_benchmark.sh smoke     # unit tests + 300 images of R_01_easy with each algorithm
-  bash scripts/run_benchmark.sh small     # 1000 images of R_01_easy with each algorithm, compared with GT
-  bash scripts/run_benchmark.sh full      # R_01_easy and R_02_easy complete with each algorithm, compared with GT
+  bash scripts/run_benchmark.sh smoke     # unit tests + 300 images of R_01_easy
+  bash scripts/run_benchmark.sh small     # 1000 images of R_01_easy, compared with GT
+  bash scripts/run_benchmark.sh full      # R_01_easy and R_02_easy complete, compared with GT
 EOT
