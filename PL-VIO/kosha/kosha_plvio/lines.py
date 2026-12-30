@@ -80,6 +80,18 @@ def assign_line_ids(
     return ids
 
 
+def _create(ld, cls, factory):
+    flat = getattr(ld, f"{cls}_{factory}", None)
+    if flat is not None:
+        return flat()
+    klass = getattr(ld, cls, None)
+    if klass is not None and hasattr(klass, factory):
+        return getattr(klass, factory)()
+    raise RuntimeError(
+        f"cv2.line_descriptor has no {cls}.{factory}; this is not the "
+        "opencv-contrib-python-headless build (pip list | grep opencv)")
+
+
 class LineTracker:
     def __init__(self, cfg: Optional[LineConfig] = None):
         self.cfg = cfg or LineConfig()
@@ -89,8 +101,9 @@ class LineTracker:
                 "opencv-contrib-python-headless (pip uninstall opencv-python-headless first)"
             )
         ld = cv2.line_descriptor
-        self.lsd = ld.LSDDetector_createLSDDetector()
-        self.lbd = ld.BinaryDescriptor_createBinaryDescriptor()
+        # the factory's name differs between OpenCV builds
+        self.lsd = _create(ld, "LSDDetector", "createLSDDetector")
+        self.lbd = _create(ld, "BinaryDescriptor", "createBinaryDescriptor")
         self.matcher = ld.BinaryDescriptorMatcher()
         self.clahe = cv2.createCLAHE(3.0, (8, 8))
         self._prev_ids = np.zeros(0, dtype=np.int64)

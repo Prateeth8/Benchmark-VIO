@@ -198,7 +198,7 @@ from their repositories, fetches the network weights once, provides Ceres
 Solver (the
 system package if it is older than 2.2, otherwise Ceres 2.1.0 built from
 source, because PL-VIO uses an interface that 2.2 removed) and builds
-`plvio_offline` into `/workspace/prateeth/benchmark-vio-build/plvio/build`,
+`plvio_offline` into `<clone folder>/../benchmark-vio-build/plvio/build` (local disk: `/workspace` refuses chmod, which breaks CMake),
 linked as `kosha/bin/plvio_offline`. Steps that are done are skipped on a
 second call; the log is `PL-VIO/setup.log`.
 

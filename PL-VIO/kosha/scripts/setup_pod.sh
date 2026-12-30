@@ -21,9 +21,7 @@
 # Environment variables:
 #   VENV                 Python environment      (default <repo>/PL-VIO/.venv)
 #   DEPS_DIR             Ceres sources/install and the build folder
-#                        (default /workspace/prateeth/benchmark-vio-build/plvio, so
-#                        that it survives a pod restart; without /workspace:
-#                        <repo>/../benchmark-vio-build/plvio)
+#                        (default <repo>/../benchmark-vio-build/plvio, local disk)
 #   CERES_FROM_SOURCE=1  build Ceres 2.1.0 even if the system package would do
 #   SKIP_WEIGHTS=1       do not fetch the network weights now (they are fetched
 #                        at the first run of each front end instead)
@@ -37,11 +35,9 @@ KOSHA="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLVIO="$(cd "$KOSHA/.." && pwd)"
 REPO="$(cd "$PLVIO/.." && pwd)"
 VENV="${VENV:-$PLVIO/.venv}"
-if [ -z "${DEPS_DIR:-}" ]; then
-  if [ -d /workspace/prateeth ]; then DEPS_DIR=/workspace/prateeth/benchmark-vio-build/plvio
-  elif [ -d /workspace ]; then DEPS_DIR=/workspace/benchmark-vio-build/plvio
-  else DEPS_DIR="$(dirname "$REPO")/benchmark-vio-build/plvio"; fi
-fi
+# On the pod's local disk, not /workspace: that network volume refuses chmod,
+# which breaks "git clone" and CMake's configure step.
+DEPS_DIR="${DEPS_DIR:-$(dirname "$REPO")/benchmark-vio-build/plvio}"
 PREFIX="$DEPS_DIR/install"
 SRC="$DEPS_DIR/src"
 BUILD="$DEPS_DIR/build"
@@ -78,8 +74,26 @@ python -m pip install -r "$KOSHA/requirements.txt"
 mkdir -p "$SRC" "$PREFIX"
 
 echo "--- LightGlue (ALIKED + LightGlue)"
+# --no-deps: its dependencies are in requirements.txt already, except
+# opencv-python, which would overwrite the contrib build (line_descriptor).
 python -c "import lightglue" 2>/dev/null \
-  || python -m pip install "git+https://github.com/cvg/LightGlue.git"
+  || python -m pip install --no-deps "git+https://github.com/cvg/LightGlue.git"
+
+# One OpenCV only: the contrib headless build of requirements.txt.
+if python -m pip show opencv-python >/dev/null 2>&1 \
+   || python -m pip show opencv-python-headless >/dev/null 2>&1 \
+   || python -m pip show opencv-contrib-python >/dev/null 2>&1 \
+   || ! python -c "import cv2; cv2.line_descriptor.BinaryDescriptorMatcher" 2>/dev/null; then
+  echo "--- OpenCV: removing other builds, reinstalling opencv-contrib-python-headless"
+  python -m pip uninstall -y opencv-python opencv-python-headless opencv-contrib-python \
+    opencv-contrib-python-headless >/dev/null 2>&1 || true
+  rm -rf "$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')/cv2"
+  python -m pip install --no-cache-dir opencv-contrib-python-headless
+fi
+(cd "$KOSHA" && python -c "
+from kosha_plvio.lines import LineTracker
+LineTracker()
+print('cv2.line_descriptor (LSD + LBD) works')")
 
 echo "--- SupeRANSAC (pysuperansac, C++ build)"
 if ! python -c "import pysuperansac" 2>/dev/null; then

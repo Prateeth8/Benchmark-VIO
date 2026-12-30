@@ -59,6 +59,7 @@ DEFAULT_DATA_ROOT = "/workspace/prateeth/lamaria/data/training"
 DEFAULT_OUTPUT_ROOT = "/workspace/prateeth/lamaria/benchmark-vio-out/plvio"
 BINARY_CANDIDATES = [
     HERE / "bin" / "plvio_offline",  # link made by scripts/setup_pod.sh
+    Path(__file__).resolve().parents[3] / "benchmark-vio-build/plvio/build/plvio_offline",
     Path("/workspace/prateeth/benchmark-vio-build/plvio/build/plvio_offline"),
     Path("/workspace/benchmark-vio-build/plvio/build/plvio_offline"),
 ]
