@@ -18,3 +18,4 @@ log/
 
 # local build and setup files
 setup.log
+python/weights/

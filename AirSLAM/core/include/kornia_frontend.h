@@ -36,12 +36,17 @@ public:
 
   int DescriptorDim() const { return _descriptor_dim; }
 
+  // MixVPR descriptor of an 8-bit gray image (unit norm). false: place recognition is off (frontend.vpr) or failed.
+  bool DescribePlace(const cv::Mat& image, Eigen::VectorXf& descriptor);
+  bool HasPlaceRecognition() const { return _place_dim > 0; }
+
 private:
   explicit KorniaFrontend(const KorniaFrontendConfig& config);
 
   struct Impl;
   std::unique_ptr<Impl> _impl;
   int _descriptor_dim = 128;
+  int _place_dim = 0;
 };
 
 typedef std::shared_ptr<KorniaFrontend> KorniaFrontendPtr;

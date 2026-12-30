@@ -112,6 +112,7 @@ set(AIR_SLAM_CORE_SOURCES
   apps.cc
   image_preprocess.cc
   dense_stereo.cc
+  loop_detector.cc
 )
 if(AIRSLAM_WITH_TENSORRT)
   list(APPEND AIR_SLAM_CORE_SOURCES super_point.cpp super_glue.cpp light_glue.cpp plnet.cpp)

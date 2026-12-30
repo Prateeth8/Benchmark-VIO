@@ -30,13 +30,45 @@ The code is written on a machine without a compiler and without a GPU; it is bui
 | Version | Front end | Results (default output root) |
 |---|---|---|
 | 1 | DISK + LightGlue + MAGSAC++, stereo depth from LightGlue matches | `airslam-out/disk_lightglue` |
-| 2 (default) | version 1 + CLAHE, bilateral filter and unsharp mask before DISK + dense stereo (SGBM) for keypoints without a stereo match; local map optimization with a bounded number of fixed keyframes; speed limit on frame poses | `airslam-out/version2` |
+| 2 | version 1 + CLAHE, bilateral filter and unsharp mask before DISK + dense stereo (SGBM) for keypoints without a stereo match; local map optimization with a bounded number of fixed keyframes; speed limit on frame poses | `airslam-out/version2` |
+| 3 (default) | version 2 + line segments on the keyframes (points and lines, as in AirSLAM) + MixVPR place recognition with verified loop closures, applied to the trajectory by a pose graph + gyroscope rotation for frames held at the previous position | `airslam-out/version3` |
 
-`VERSION=1 bash scripts/run_lamaria_tests.sh ...` or `--pipeline-version 1` runs version 1 with the same binary
-(`configs/visual_odometry/vo_lamaria_disk.yaml`; version 2 is `vo_lamaria_disk_v2.yaml`).
+`VERSION=2 bash scripts/run_lamaria_tests.sh ...` or `--pipeline-version 2` runs an earlier version with the same
+binary (`configs/visual_odometry/vo_lamaria_disk.yaml`, `vo_lamaria_disk_v2.yaml`, `vo_lamaria_disk_v3.yaml`).
 
-Version 1 on the complete sequences: R_01_easy ATE rmse 0.63 m (0.38 % of the path); R_02_easy diverged (the
-estimate left the scene at hundreds of metres per second).
+Results on the complete sequences (all frames, SE(3) alignment):
+
+| | R_01_easy ATE rmse | R_02_easy ATE rmse |
+|---|---|---|
+| version 1 | 0.63 m | diverged (26 km) |
+| version 2 | 0.44 m | 26.4 m (rotation error up to 179 deg: tracking is lost in places) |
+
+### What version 3 changes
+
+- **Points and lines.** AirSLAM's map and optimization use points and lines; with DISK there were points only.
+  Keyframes now get line segments from OpenCV's FastLineDetector (on the preprocessed image, the 80 longest of at
+  least `plnet.line_length_threshold` pixels). The rest is AirSLAM's own line handling: a line is tied to the DISK
+  keypoints that lie on it, matched between keyframes through their LightGlue matches, triangulated from the map
+  points on it and optimized together with the points. The two cameras are not rectified, so lines have no stereo
+  observation; they are triangulated from the motion.
+- **MixVPR place recognition and loop closures** (`core/src/loop_detector.cc`,
+  `python/airslam_kornia/place_recognition.py`). Every keyframe gets a MixVPR descriptor. The most similar
+  keyframes that are at least 15 s older are checked with LightGlue + MAGSAC++ on the stored DISK features, and
+  the pose of the new keyframe is computed from the map points of the old one (PnP). What passes is a loop closure,
+  written to `loop_closures.csv` with the drift it exposes.
+  The map is not changed while it is built: AirSLAM itself closes loops after the run, in its map refinement, which
+  needs a vocabulary of SuperPoint descriptors and cannot be used with DISK. Here `lamaria/pose_graph.py` does
+  that step: a pose graph over the keyframes with the loop closures (Huber loss), and every frame moves with its
+  keyframe. Both results are evaluated: `metrics.csv` (odometry) and `metrics_loop_closed.csv`.
+- **Gyroscope rotation** (`keyframe.gyro_rotation`). A frame that lost tracking without a motion model, or that
+  the speed limit stopped, kept the whole previous pose, rotation included, so a turn during a tracking gap was
+  lost. It now keeps the previous position and takes its rotation from the gyroscope.
+- Stereo depth (LightGlue matches and dense stereo) and the image preprocessing are those of version 2.
+
+The MixVPR weights (44 MB) are downloaded from the authors' Google Drive link by `scripts/setup_pod.sh` or at the
+first run, into `python/weights/`. Without access to it: download
+[the file](https://drive.google.com/file/d/1vuz3PvnR7vxnDDLQrdHJaOA04SQrtk5L/view) by hand to
+`python/weights/mixvpr_resnet50_4096.ckpt`, or run with `--set frontend.vpr=0`.
 
 ### What version 2 changes
 
@@ -61,8 +93,7 @@ estimate left the scene at hundreds of metres per second).
   same container (undefined behaviour upstream); and they are now moved into the gravity-aligned world frame like
   the others, so the first seconds of `frame_trajectory.txt` are in the same frame as the rest.
 
-Not ported from Basalt-VIO-Kosha version 2: the MixVPR keyframe initializer. It reports loop-closure candidates
-and does not change the trajectory there either.
+The MixVPR part of Basalt-VIO-Kosha version 2 came with version 3 here (see above).
 
 ### Cost over a run
 
@@ -109,7 +140,7 @@ python lamaria/run_airslam.py -h
 Input: `<data-root>/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}`, default data root
 `/workspace/prateeth/lamaria/data/training` (the folders Basalt-VIO-Kosha uses).
 Output: `<output-root>/<tag>/<run-name>/`, default output root
-`/workspace/prateeth/lamaria/airslam-out/version2`; the run name is the date and time unless `--run-name`
+`/workspace/prateeth/lamaria/airslam-out/version3`; the run name is the date and time unless `--run-name`
 is given, so nothing is overwritten.
 
 | File | Content |
@@ -121,6 +152,8 @@ is given, so nothing is overwritten.
 | `trajectory_v0.txt`, `frame_trajectory.txt` | what AirSLAM wrote: cam0 in the world, TUM format, keyframes and all frames |
 | `stage_times.txt` | AirSLAM's time per stage and its counters (frames tracked / lost, LightGlue matches, MAGSAC++ inliers, stereo points) |
 | `keyframe_times.csv`, `timing_report.txt`, `timing_plot.png` | cost of the local map optimization over the run |
+| `loop_closures.csv` | verified loop closures: the two keyframes, MixVPR similarity, matches, PnP inliers, relative pose, drift |
+| `estimate_loop_closed.txt`, `metrics_loop_closed.csv`, `trajectory_plot_loop_closed.png` | the trajectory after the pose graph with the loop closures |
 | `camera.yaml`, `vo_config.yaml`, `run_config.json` | what the run used |
 | `run.log` | everything AirSLAM printed |
 
@@ -182,3 +215,8 @@ stored relative to its reference keyframe, so that it follows the keyframes afte
   the values of the calibration file). Its `--imu-intrinsics` correction is not applied.
 - Map refinement (loop closing) and relocalization use a vocabulary trained on SuperPoint descriptors; they are not
   meant to be used with DISK features.
+- MixVPR is by Ali-bey, Chaib-draa and Giguère (WACV 2023, <https://github.com/amaralibey/MixVPR>); the network is
+  re-implemented in `python/airslam_kornia/place_recognition.py` so that the published checkpoint loads. Their
+  repository states no license: check with the authors before any use beyond research.
+- The loop thresholds are those of Basalt-VIO-Kosha and are first values; MixVPR was trained on outdoor street
+  images. The Aria images are not upright; `frontend.vpr_rotate_deg` turns them before MixVPR.

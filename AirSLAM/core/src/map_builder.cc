@@ -45,6 +45,9 @@ MapBuilder::MapBuilder(VisualOdometryConfigs& configs, PublisherPtr publisher): 
       std::cout << "frontend.dense_stereo needs a general stereo pair (camera file: stereo_model 1); not used" << std::endl;
     }
   }
+  if(kornia_config.enabled && kornia_config.vpr){
+    _loop_detector = std::make_shared<LoopDetector>(kornia_config, _point_matcher);
+  }
   _publisher = publisher ? publisher : std::make_shared<NullPublisher>();
   _map = std::shared_ptr<Map>(new Map(_configs.backend_optimization_config, _camera, _publisher));
 
@@ -259,6 +262,8 @@ void MapBuilder::TrackingThread(){
       InsertKeyframe(frame);
       _last_keyframe_tracking = frame;
       _last_keyimage = image_left_rect;
+      // a keyframe that lost tracking has no reliable features-to-map relation: not used for loops
+      if(_loop_detector && !lost) _loop_detector->AddKeyframe(frame, image_left_rect);
     }
 
     if(frame_type == FrameType::KeyFrame){
@@ -535,7 +540,10 @@ int MapBuilder::FramePoseOptimization(FramePtr frame0, FramePtr frame1, std::vec
     const double distance = (frame1->GetPose().block<3, 1>(0, 3) - _last_tracked_frame->GetPose().block<3, 1>(0, 3)).norm();
     if(dt > 0 && distance > max_speed * dt + 0.05){
       GlobalStageTimes().Count("speed_limit_frames");
-      frame1->SetPose(_last_tracked_frame->GetPose());
+      Eigen::Matrix4d held_pose = _last_tracked_frame->GetPose();
+      Eigen::Matrix3d Rwc;
+      if(GyroRotation(frame0, preinteration, Rwc)) held_pose.block<3, 3>(0, 0) = Rwc;
+      frame1->SetPose(held_pose);
       frame1->SetVelocaity(Eigen::Vector3d::Zero());
       frame1->SetPoseSource(PoseSource::Stationary);
       return 0;
@@ -576,8 +584,13 @@ PoseSource MapBuilder::MotionModelPose(FramePtr frame0, FramePtr frame1, Preinte
       return PoseSource::ConstantVelocity;
     }
   }
-  // 3. no model: the last pose
+  // 3. no model: the last position, turned with the gyroscope if that is allowed
   Twc = _last_tracked_frame->GetPose();
+  Eigen::Matrix3d Rwc;
+  if(GyroRotation(frame0, preinteration, Rwc)){
+    Twc.block<3, 3>(0, 0) = Rwc;
+    GlobalStageTimes().Count("gyro_rotation_frames");
+  }
   return PoseSource::Stationary;
 }
 
@@ -725,6 +738,23 @@ void MapBuilder::SaveFrameTrajectory(const std::string& file_path){
     trajectory.emplace_back(record.time, pose);
   }
   SaveTumTrajectoryToFile(file_path, trajectory);
+}
+
+void MapBuilder::SaveLoopClosures(const std::string& file_path){
+  if(_loop_detector){
+    _loop_detector->Save(file_path);
+  }
+}
+
+bool MapBuilder::GyroRotation(FramePtr frame0, Preinteration& preinteration, Eigen::Matrix3d& Rwc){
+  if(!_configs.keyframe_config.gyro_rotation || !UseIMU() || !frame0) return false;
+  if(!preinteration.Valid() || preinteration.dT <= 0 || preinteration.dT > 2.0) return false;
+  const Eigen::Matrix3d Rwb0 = frame0->IMUPose().block<3, 3>(0, 0);
+  const Eigen::Matrix3d Rbc = _camera->CameraToBody().block<3, 3>(0, 0);
+  const Eigen::Matrix3d R = Rwb0 * preinteration.dR * Rbc;
+  if(!R.allFinite()) return false;
+  Rwc = Eigen::Quaterniond(R).normalized().toRotationMatrix();
+  return true;
 }
 
 void MapBuilder::SaveKeyframeTimes(const std::string& file_path){

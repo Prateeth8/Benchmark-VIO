@@ -100,10 +100,14 @@ KorniaFrontend::KorniaFrontend(const KorniaFrontendConfig& config): _impl(new Im
     options["lg_filter_threshold"] = config.lg_filter_threshold;
     options["lg_depth_confidence"] = config.lg_depth_confidence;
     options["lg_width_confidence"] = config.lg_width_confidence;
+    options["vpr"] = (config.vpr != 0);
+    options["vpr_weights"] = config.vpr_weights;
+    options["vpr_rotate_deg"] = config.vpr_rotate_deg;
 
     py::module_ module = py::module_::import("airslam_kornia.disk_lightglue");
     _impl->frontend = module.attr("Frontend")(options);
     _descriptor_dim = _impl->frontend.attr("descriptor_dim").cast<int>();
+    _place_dim = _impl->frontend.attr("place_dim").cast<int>();
   }catch(const std::exception& e){
     std::cerr << "KorniaFrontend: cannot start the DISK + LightGlue front end:\n" << e.what() << std::endl;
     std::exit(1);
@@ -170,6 +174,37 @@ bool KorniaFrontend::Detect(const cv::Mat& image, Eigen::Matrix<float, 259, Eige
   }catch(const std::exception& e){
     std::cerr << "KorniaFrontend::Detect failed:\n" << e.what() << std::endl;
     features.resize(259, 0);
+    return false;
+  }
+  return true;
+}
+
+bool KorniaFrontend::DescribePlace(const cv::Mat& image, Eigen::VectorXf& descriptor){
+  descriptor.resize(0);
+  if(_place_dim <= 0 || image.empty() || image.type() != CV_8UC1) return false;
+
+  py::gil_scoped_acquire gil;
+  try{
+    const std::vector<py::ssize_t> shape = {static_cast<py::ssize_t>(image.rows), static_cast<py::ssize_t>(image.cols)};
+    py::array_t<unsigned char> array(shape);
+    unsigned char* data = array.mutable_data();
+    for(int r = 0; r < image.rows; r++){
+      std::memcpy(data + static_cast<size_t>(r) * image.cols, image.ptr<unsigned char>(r), image.cols);
+    }
+
+    FloatArray result = _impl->frontend.attr("describe_place")(array).cast<FloatArray>();
+    if(result.ndim() != 1 || result.shape(0) != _place_dim){
+      std::cerr << "KorniaFrontend::DescribePlace: unexpected array shape from Python" << std::endl;
+      return false;
+    }
+    const float* values = result.data();
+    descriptor.resize(_place_dim);
+    for(int i = 0; i < _place_dim; i++){
+      descriptor(i) = values[i];
+    }
+  }catch(const std::exception& e){
+    std::cerr << "KorniaFrontend::DescribePlace failed:\n" << e.what() << std::endl;
+    descriptor.resize(0);
     return false;
   }
   return true;

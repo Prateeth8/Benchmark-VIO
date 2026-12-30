@@ -53,6 +53,26 @@ struct KorniaFrontendConfig{
   double stereo_focal_scale = 1.25;  // rectified focal length / cam0 focal length
   double stereo_min_disparity = 0.75;
 
+  // Version 3: line segments on the keyframes (OpenCV FastLineDetector), for AirSLAM's point-line map: a line is
+  // tied to the DISK keypoints that lie on it and is matched through their LightGlue matches.
+  // 0: points only; 1: lines in the left image; 2: in both images (rectified pairs, for stereo lines)
+  int lines = 0;
+  int max_lines = 80;                // the longest ones are kept
+  int line_canny_th1 = 50;
+  int line_canny_th2 = 50;
+  int line_merge = 1;                // merge collinear segments
+
+  // Version 3: MixVPR place recognition and loop closures (loop_detector.h)
+  int vpr = 0;
+  std::string vpr_weights;           // empty: python/weights/mixvpr_resnet50_4096.ckpt, downloaded if missing
+  int vpr_rotate_deg = 0;            // rotate the image upright before MixVPR (multiple of 90)
+  int loop_top_k = 3;                // candidates per keyframe
+  double loop_similarity = 0.35;     // cosine similarity of the MixVPR descriptors
+  double loop_min_time_gap = 15.0;   // [s] between the two keyframes
+  int loop_min_matches = 30;         // LightGlue matches that pass MAGSAC++
+  int loop_min_pnp_inliers = 25;     // map points of the old keyframe that agree with the pose of the new one
+  double loop_max_distance = 15.0;   // [m] between the two keyframes according to the loop
+
   void Load(const YAML::Node& node){
     if(!node) return;
     const std::string type = node["type"] ? node["type"].as<std::string>() : "tensorrt";
@@ -93,6 +113,20 @@ struct KorniaFrontendConfig{
     if(node["stereo_block_size"]) stereo_block_size = node["stereo_block_size"].as<int>();
     if(node["stereo_focal_scale"]) stereo_focal_scale = node["stereo_focal_scale"].as<double>();
     if(node["stereo_min_disparity"]) stereo_min_disparity = node["stereo_min_disparity"].as<double>();
+    if(node["lines"]) lines = node["lines"].as<int>();
+    if(node["max_lines"]) max_lines = node["max_lines"].as<int>();
+    if(node["line_canny_th1"]) line_canny_th1 = node["line_canny_th1"].as<int>();
+    if(node["line_canny_th2"]) line_canny_th2 = node["line_canny_th2"].as<int>();
+    if(node["line_merge"]) line_merge = node["line_merge"].as<int>();
+    if(node["vpr"]) vpr = node["vpr"].as<int>();
+    if(node["vpr_weights"]) vpr_weights = node["vpr_weights"].as<std::string>();
+    if(node["vpr_rotate_deg"]) vpr_rotate_deg = node["vpr_rotate_deg"].as<int>();
+    if(node["loop_top_k"]) loop_top_k = node["loop_top_k"].as<int>();
+    if(node["loop_similarity"]) loop_similarity = node["loop_similarity"].as<double>();
+    if(node["loop_min_time_gap"]) loop_min_time_gap = node["loop_min_time_gap"].as<double>();
+    if(node["loop_min_matches"]) loop_min_matches = node["loop_min_matches"].as<int>();
+    if(node["loop_min_pnp_inliers"]) loop_min_pnp_inliers = node["loop_min_pnp_inliers"].as<int>();
+    if(node["loop_max_distance"]) loop_max_distance = node["loop_max_distance"].as<double>();
   }
 };
 
@@ -244,6 +278,7 @@ struct KeyframeConfig {
     lost_motion_prior = keyframe_node["lost_motion_prior"] ? keyframe_node["lost_motion_prior"].as<int>() : 1;
     weak_retry = keyframe_node["weak_retry"] ? keyframe_node["weak_retry"].as<int>() : 1;
     max_speed = keyframe_node["max_speed"] ? keyframe_node["max_speed"].as<double>() : 0.0;
+    gyro_rotation = keyframe_node["gyro_rotation"] ? keyframe_node["gyro_rotation"].as<int>() : 0;
   }
 
   int min_init_stereo_feature;
@@ -266,6 +301,10 @@ struct KeyframeConfig {
   // [m/s], 0: off. A frame whose pose is farther from the previous frame than this speed allows is treated as lost
   // and keeps the previous pose: a wrong IMU prediction cannot carry the trajectory away.
   double max_speed = 0.0;
+  // 1: a frame that keeps the position of the previous frame (lost without a motion model, or stopped by max_speed)
+  // still turns with the gyroscope: its rotation is the one of its keyframe times the integrated angular rate.
+  // 0: it keeps the previous rotation too.
+  int gyro_rotation = 0;
 };
 
 struct OptimizationConfig{

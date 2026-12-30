@@ -58,6 +58,7 @@ from lamaria.evaluation import (  # noqa: E402
     write_metrics_csv,
 )
 from lamaria.plotting import plot_trajectories  # noqa: E402
+from lamaria.pose_graph import load_loops, move_frames, optimize_keyframes  # noqa: E402
 
 FRAME_LINE = re.compile(r"^i ====== (\d+)\s*$")
 FRAME_TIME_LINE = re.compile(r"^One Frame Processing Time: (\d+) ms")
@@ -73,10 +74,13 @@ def parse_args() -> argparse.Namespace:
                    help="sequence folders under --data-root (default: R_01_easy)")
     g = p.add_argument_group("paths")
     g.add_argument("--data-root", default="/workspace/prateeth/lamaria/data/training")
-    g.add_argument("--pipeline-version", type=int, choices=[1, 2], default=2,
-                   help="1: DISK + LightGlue + MAGSAC++; 2 (default): 1 with image preprocessing, "
-                        "dense stereo, a bounded local map optimization and a speed limit. "
+    g.add_argument("--pipeline-version", type=int, choices=[1, 2, 3], default=3,
+                   help="1: DISK + LightGlue + MAGSAC++; 2: 1 with image preprocessing, dense stereo, "
+                        "a bounded local map optimization and a speed limit; 3 (default): 2 with line "
+                        "segments, MixVPR loop closures and gyroscope rotation for lost frames. "
                         "Selects the default of --config and of --output-root")
+    g.add_argument("--no-loop-closing", action="store_true",
+                   help="do not apply the loop closures of loop_closures.csv to the trajectory")
     g.add_argument("--output-root", default=None,
                    help="default: /workspace/prateeth/lamaria/airslam-out/version<n> "
                         "(version 1: .../airslam-out/disk_lightglue)")
@@ -119,7 +123,8 @@ def parse_args() -> argparse.Namespace:
                         "was tracked against the map; used by the smoke test")
     args = p.parse_args()
     if args.config is None:
-        name = "vo_lamaria_disk.yaml" if args.pipeline_version == 1 else "vo_lamaria_disk_v2.yaml"
+        name = ("vo_lamaria_disk.yaml" if args.pipeline_version == 1
+                else f"vo_lamaria_disk_v{args.pipeline_version}.yaml")
         args.config = str(AIRSLAM_ROOT / "configs" / "visual_odometry" / name)
     if args.output_root is None:
         folder = "disk_lightglue" if args.pipeline_version == 1 else f"version{args.pipeline_version}"
@@ -502,6 +507,14 @@ def process_sequence(args: argparse.Namespace, tag: str, run_name: str) -> Dict[
     if counters.get("dense_stereo_points") is not None and counters.get("keyframe_candidates"):
         print(f"  of them from dense stereo: "
               f"{counters['dense_stereo_points'] / counters['keyframe_candidates']:.1f} (mean)")
+    if counters.get("lines_detected") is not None and counters.get("keyframe_candidates"):
+        print(f"line segments per keyframe candidate: "
+              f"{counters['lines_detected'] / counters['keyframe_candidates']:.1f} (mean)")
+    for name in sorted(counters):
+        if name.startswith("lost_pose_"):
+            print(f"  lost frames with a pose from {name[len('lost_pose_'):]}: {int(counters[name])}")
+    if counters.get("gyro_rotation_frames"):
+        print(f"  lost frames turned with the gyroscope: {int(counters['gyro_rotation_frames'])}")
     if counters.get("speed_limit_frames"):
         row["speed_limit_frames"] = int(counters["speed_limit_frames"])
         print(f"frames whose pose was rejected by the speed limit: {int(counters['speed_limit_frames'])}")
@@ -519,6 +532,7 @@ def process_sequence(args: argparse.Namespace, tag: str, run_name: str) -> Dict[
             f"'Not enough stereo points to initialize' in {out_dir / 'run.log'} and lower "
             "--set keyframe.min_init_stereo_feature=<n>")
     T_imu_cam0 = calib.T_imu_cam[0]
+    frames_cam, keyframes_cam = frames, keyframes
     frames = camera_to_imu(frames, T_imu_cam0)
     write_estimate(frames, out_dir / "estimate.txt")
     row.update({"poses": len(frames), "keyframes": len(keyframes) if keyframes is not None else 0})
@@ -590,6 +604,49 @@ def process_sequence(args: argparse.Namespace, tag: str, run_name: str) -> Dict[
             else:
                 print("keyframes are not evaluated: the ground truth has no poses at their times")
 
+    # --- loop closing after the run (version 3) ---------------------------------
+    loops = load_loops(str(out_dir / "loop_closures.csv"))
+    if (out_dir / "loop_closures.csv").is_file():
+        row["loop_closures"] = len(loops)
+        if counters.get("loop_candidates") is not None:
+            print(f"loop detection: {int(counters['loop_candidates'])} MixVPR candidates, "
+                  f"{len(loops)} verified loop closures")
+        if loops:
+            drift = np.array([lp.drift for lp in loops])
+            print(f"  drift at the loop closures: median {np.median(drift):.2f} m, max {drift.max():.2f} m")
+    if loops and not args.no_loop_closing and keyframes_cam is not None and len(keyframes_cam) >= 3:
+        try:
+            start = time.time()
+            kf_closed, used = optimize_keyframes(keyframes_cam, loops)
+            if kf_closed is None:
+                print("  no loop closure connects two keyframes of the final map: trajectory unchanged")
+            else:
+                closed = camera_to_imu(move_frames(frames_cam, keyframes_cam, kf_closed), T_imu_cam0)
+                write_estimate(closed, out_dir / "estimate_loop_closed.txt")
+                moved = np.linalg.norm(closed.pos - frames.pos, axis=1)
+                print(f"  pose graph with {used} loop closures ({time.time() - start:.1f} s): "
+                      f"poses moved by {np.median(moved):.2f} m (median), {moved.max():.2f} m (max)")
+                row["loop_closures_used"] = used
+                if gt_path.is_file():
+                    gt = load_trajectory(str(gt_path), args.gt_format)
+                    lc_result, _ = evaluate_auto(closed, gt, T_imu_cam0, args, str(row.get("gt_sensor", "auto")),
+                                                 int(args.gt_max_gap_ms * 1e6))
+                    write_metrics_csv(lc_result, str(out_dir / "metrics_loop_closed.csv"))
+                    print_metrics("all frames after loop closing against the ground truth:", lc_result, args.align)
+                    lc_ate = lc_result.metrics["ATE"]
+                    row["ate_rmse_loop_closed_m"] = round(lc_ate["rmse"], 4)
+                    row["ape_rot_rmse_loop_closed_deg"] = round(lc_result.metrics["APE_rotation"]["rmse"], 4)
+                    lo, hi = max(closed.t_ns[0], gt.t_ns[0]), min(closed.t_ns[-1], gt.t_ns[-1])
+                    plot_trajectories(
+                        str(out_dir / "trajectory_plot_loop_closed.png"),
+                        lc_result.est_aligned[(lc_result.est_t_ns >= lo) & (lc_result.est_t_ns <= hi)],
+                        gt.pos[(gt.t_ns >= lo) & (gt.t_ns <= hi)],
+                        title=(f"AirSLAM after loop closing vs ground truth, {tag} ({args.align} aligned)  -  "
+                               f"ATE rmse {lc_ate['rmse']:.3f} m, median {lc_ate['median']:.3f} m"),
+                    )
+        except Exception as exc:  # the odometry result above stays valid
+            print(f"  loop closing failed, the trajectory without it stays the result: {exc}")
+
     if tracked_fraction < args.min_tracked:
         raise RuntimeError(
             f"only {100 * tracked_fraction:.1f} % of the frames were tracked against the map "
@@ -627,7 +684,7 @@ def main() -> int:
 
     print(f"\n=== summary ({summary})")
     print(f"{'sequence':14s} {'poses':>6s} {'tracked':>8s} {'ATE rmse':>9s} {'ATE med':>8s} "
-          f"{'rot rmse':>9s} {'RTE rmse':>9s} {'RRE rmse':>9s}")
+          f"{'rot rmse':>9s} {'RTE rmse':>9s} {'RRE rmse':>9s} {'loops':>6s} {'ATE closed':>11s}")
 
     def cell(row, key, fmt):
         value = row.get(key)
@@ -641,7 +698,8 @@ def main() -> int:
         print(f"{str(row['sequence']):14s} {cell(row, 'poses', 'd'):>6s} "
               f"{cell(row, 'tracked_fraction', '.3f'):>8s} {cell(row, 'ate_rmse_m', '.3f'):>8s}m "
               f"{cell(row, 'ate_median_m', '.3f'):>7s}m {cell(row, 'ape_rot_rmse_deg', '.2f'):>8s}d "
-              f"{cell(row, 'rte_rmse_m', '.3f'):>8s}m {cell(row, 'rre_rmse_deg', '.2f'):>8s}d")
+              f"{cell(row, 'rte_rmse_m', '.3f'):>8s}m {cell(row, 'rre_rmse_deg', '.2f'):>8s}d "
+              f"{cell(row, 'loop_closures', 'd'):>6s} {cell(row, 'ate_rmse_loop_closed_m', '.3f'):>10s}m")
     return 1 if failed else 0
 
 

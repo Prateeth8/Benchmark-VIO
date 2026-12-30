@@ -40,6 +40,10 @@ DEFAULTS: Dict[str, Any] = {
     "lg_filter_threshold": 0.1,
     "lg_depth_confidence": 0.95,
     "lg_width_confidence": 0.99,
+    # MixVPR place recognition (version 3)
+    "vpr": False,
+    "vpr_weights": "",  # empty: python/weights/mixvpr_resnet50_4096.ckpt, downloaded if missing
+    "vpr_rotate_deg": 0,  # rotate the image upright first (multiple of 90)
 }
 
 
@@ -114,6 +118,29 @@ class Frontend:
             f"torch {torch.__version__}, up to {cfg['max_keypoints']} keypoints",
             flush=True,
         )
+
+        self.place = None
+        self.place_dim = 0
+        if cfg["vpr"]:
+            from .place_recognition import PlaceDescriptor
+
+            self.place = PlaceDescriptor(
+                str(cfg["vpr_weights"]) or None, self.device, int(cfg["vpr_rotate_deg"])
+            )
+            self.place_dim = int(self.place.dim)
+            print(f"airslam_kornia: MixVPR on {self.device}, descriptor {self.place_dim}-d",
+                  flush=True)
+
+    # ---------------------------------------------------- place recognition --
+
+    @torch.inference_mode()
+    def describe_place(self, image: np.ndarray) -> np.ndarray:
+        """image: (H,W) uint8 gray -> MixVPR descriptor (D,) float32, unit norm."""
+        if self.place is None:
+            raise RuntimeError("place recognition is off (frontend.vpr)")
+        tensor = torch.from_numpy(np.ascontiguousarray(image)).to(self.device)
+        gray = tensor.float().div_(255.0)[None, None]
+        return np.ascontiguousarray(self.place.describe(gray), dtype=np.float32)
 
     # ------------------------------------------------------------ detection --
 

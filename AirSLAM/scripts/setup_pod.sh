@@ -98,6 +98,9 @@ cmake --build "$ROOT/build" -j"$JOBS"
 
 step "5/5 DISK + LightGlue check (downloads the weights at the first run)"
 PYTHONPATH="$ROOT/python" python -m airslam_kornia.disk_lightglue
+# MixVPR weights (44 MB, from the authors' Google Drive link) for the loop detector of version 3
+PYTHONPATH="$ROOT/python" python -m airslam_kornia.place_recognition \
+  || echo "note: MixVPR is not ready (see above). Version 3 needs it unless frontend.vpr is set to 0."
 
 cat <<EOT
 

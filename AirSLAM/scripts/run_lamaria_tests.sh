@@ -15,9 +15,9 @@
 # Results: $OUTPUT_ROOT/<tag>/{smoke,small,full}_<time>/ and $OUTPUT_ROOT/summary_<run>.csv
 #
 # Environment variables:
-#   VERSION       pipeline version, default 2 (1: the first front end, without preprocessing and dense stereo)
+#   VERSION       pipeline version, default 3 (see README_LAMARIA.md; 1 and 2 run the earlier versions)
 #   DATA_ROOT     default /workspace/prateeth/lamaria/data/training
-#   OUTPUT_ROOT   default /workspace/prateeth/lamaria/airslam-out/version2
+#   OUTPUT_ROOT   default /workspace/prateeth/lamaria/airslam-out/version3
 #                 (version 1: /workspace/prateeth/lamaria/airslam-out/disk_lightglue)
 #   SMOKE_FRAMES  default 200;  SMALL_FRAMES  default 1000
 #   SEQUENCES     sequences of the full run, default "R_01_easy R_02_easy R_03_easy"
@@ -33,7 +33,7 @@ if [ -z "${VIRTUAL_ENV:-}" ] && [ -x "$REPO/.venv/bin/python" ]; then
 fi
 PYTHON="${PYTHON:-python}"
 DATA_ROOT="${DATA_ROOT:-/workspace/prateeth/lamaria/data/training}"
-VERSION="${VERSION:-2}"
+VERSION="${VERSION:-3}"
 if [ "$VERSION" = 1 ]; then
   OUTPUT_ROOT="${OUTPUT_ROOT:-/workspace/prateeth/lamaria/airslam-out/disk_lightglue}"
 else
@@ -65,6 +65,10 @@ if [ "$STAGE" = all ] || [ "$STAGE" = smoke ]; then
   echo "=== networks"
   PYTHONPATH="$ROOT/python" "$PYTHON" -m airslam_kornia.disk_lightglue \
     || stop "DISK + LightGlue do not run in this Python environment"
+  if [ "$VERSION" -ge 3 ]; then
+    PYTHONPATH="$ROOT/python" "$PYTHON" -m airslam_kornia.place_recognition \
+      || stop "MixVPR does not load (weights: see the message above; EXTRA=\"--set frontend.vpr=0\" runs without it)"
+  fi
   echo "=== $SMOKE_FRAMES frames of $FIRST"
   OUT="$OUTPUT_ROOT/$FIRST/smoke_$STAMP"
   run "smoke_$STAMP" "$FIRST" --max-frames "$SMOKE_FRAMES" --min-tracked 0.5 \
@@ -82,6 +86,15 @@ if [ "$STAGE" = all ] || [ "$STAGE" = smoke ]; then
     grep -q "preprocessing: CLAHE" "$OUT/run.log" || stop "the run did not use the image preprocessing"
     grep -q "DenseStereo: rectified" "$OUT/run.log" || stop "dense stereo was not set up (see DenseStereo in run.log)"
     grep -q "^dense_stereo_points " "$OUT/stage_times.txt" || stop "dense stereo never ran"
+  fi
+  if [ "$VERSION" -ge 3 ]; then
+    grep -q "keyframe lines: FastLineDetector" "$OUT/run.log" || stop "the run did not detect line segments"
+    grep -q "^lines_detected " "$OUT/stage_times.txt" || stop "line detection never ran"
+    case " ${EXTRA:-} " in
+      *"frontend.vpr=0"*) ;;
+      *) grep -q "Loop detector: MixVPR" "$OUT/run.log" || stop "the MixVPR loop detector did not start"
+         [ -s "$OUT/loop_closures.csv" ] || stop "$OUT/loop_closures.csv is missing";;
+    esac
   fi
   echo "simple test OK: $OUT"
 fi

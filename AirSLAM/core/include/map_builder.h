@@ -20,6 +20,7 @@
 #include "line_processor.h"
 #include "feature_detector.h"
 #include "dense_stereo.h"
+#include "loop_detector.h"
 #include "map.h"
 #include "publisher.h"
 #include "g2o_optimization/types.h"
@@ -94,6 +95,11 @@ public:
   void SaveFrameTrajectory(const std::string& file_path);
   // size and duration of the local map optimization of every keyframe (Map::KeyframeTiming)
   void SaveKeyframeTimes(const std::string& file_path);
+  // loop closures found by the MixVPR loop detector (frontend.vpr); an empty table when it is off
+  void SaveLoopClosures(const std::string& file_path);
+  // keyframe.gyro_rotation: camera rotation of a frame from the rotation of its reference keyframe frame0 and the
+  // gyroscope measurements since then. false: not available.
+  bool GyroRotation(FramePtr frame0, Preinteration& preinteration, Eigen::Matrix3d& Rwc);
   // Dense stereo (frontend.dense_stereo): depth for the keypoints of the frame that have none from a stereo match.
   // Returns the number of keypoints that got one.
   int AddDenseStereo(FramePtr frame, const cv::Mat& image_left, const cv::Mat& image_right);
@@ -150,6 +156,7 @@ private:
   PointMatcherPtr _point_matcher;
   FeatureDetectorPtr _feature_detector;
   DenseStereoPtr _dense_stereo;   // feature thread
+  LoopDetectorPtr _loop_detector; // tracking thread
   PublisherPtr _publisher;
   MapPtr _map;
 };

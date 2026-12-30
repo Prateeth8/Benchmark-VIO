@@ -1,6 +1,10 @@
 #include <future>
 
+#include <algorithm>
+#include <cmath>
+
 #include <opencv2/opencv.hpp>
+#include <opencv2/ximgproc.hpp>
 
 #include "plnet.h"
 #include "feature_detector.h"
@@ -20,10 +24,10 @@ FeatureDetector::FeatureDetector(const PLNetConfig& plnet_config) : _plnet_confi
     _points_from_superpoint = false;
     _kornia = KorniaFrontend::Get(_plnet_config.kornia);
     std::cout << "Feature detector: DISK (kornia) on all frames, up to " << _plnet_config.kornia.max_keypoints
-              << " keypoints, points only; preprocessing:" << (_plnet_config.kornia.clahe ? " CLAHE" : "")
+              << " keypoints; preprocessing:" << (_plnet_config.kornia.clahe ? " CLAHE" : "")
               << (_plnet_config.kornia.bilateral ? " bilateral" : "") << (_plnet_config.kornia.unsharp ? " unsharp" : "")
               << ((_plnet_config.kornia.clahe || _plnet_config.kornia.bilateral || _plnet_config.kornia.unsharp) ? "" : " none")
-              << std::endl;
+              << "; keyframe lines: " << (_plnet_config.kornia.lines ? "FastLineDetector" : "none") << std::endl;
     return;
 #else
     std::cout << "Error: frontend.type = disk_lightglue, but this build has no kornia front end "
@@ -91,6 +95,57 @@ FeatureDetector::FeatureDetector(const PLNetConfig& plnet_config) : _plnet_confi
 #endif  // AIRSLAM_WITH_TENSORRT
 }
 
+bool FeatureDetector::DetectKornia(cv::Mat& image, Eigen::Matrix<float, 259, Eigen::Dynamic> &features,
+    std::vector<Eigen::Vector4d>* lines){
+  if(lines) lines->clear();
+#if AIRSLAM_WITH_KORNIA
+  const KorniaFrontendConfig& kc = _plnet_config.kornia;
+  cv::Mat prepared = image;
+  if(kc.clahe || kc.bilateral || kc.unsharp){
+    ScopedStage stage("feature.preprocess");
+    prepared = PreprocessImage(image, kc);
+  }
+  const bool good_infer = _kornia->Detect(prepared, features);
+  if(!good_infer){
+    std::cout << "Failed when extracting point features !" << std::endl;
+    return false;
+  }
+
+  if(lines && prepared.type() == CV_8UC1){
+    ScopedStage stage("feature.detect_lines");
+    const float min_length = std::max(10.0f, _plnet_config.line_length_threshold);
+    std::vector<cv::Vec4f> segments;
+    try{
+      cv::Ptr<cv::ximgproc::FastLineDetector> detector = cv::ximgproc::createFastLineDetector(
+          static_cast<int>(min_length), 1.41421356f, kc.line_canny_th1, kc.line_canny_th2, 3, kc.line_merge != 0);
+      detector->detect(prepared, segments);
+    }catch(const cv::Exception& e){
+      segments.clear();
+    }
+    // the longest ones first
+    std::vector<std::pair<float, size_t>> order;
+    for(size_t i = 0; i < segments.size(); i++){
+      const float dx = segments[i][2] - segments[i][0];
+      const float dy = segments[i][3] - segments[i][1];
+      const float length = std::sqrt(dx * dx + dy * dy);
+      if(length >= min_length) order.emplace_back(length, i);
+    }
+    std::sort(order.begin(), order.end(), [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b){
+      return a.first > b.first;
+    });
+    const size_t max_lines = static_cast<size_t>(std::max(0, kc.max_lines));
+    for(size_t i = 0; i < order.size() && i < max_lines; i++){
+      const cv::Vec4f& segment = segments[order[i].second];
+      lines->emplace_back(segment[0], segment[1], segment[2], segment[3]);
+    }
+    GlobalStageTimes().Count("lines_detected", static_cast<long>(lines->size()));
+  }
+  return true;
+#else
+  return false;
+#endif
+}
+
 bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float, 259, Eigen::Dynamic> &features,
     std::vector<Eigen::Vector4d>& lines, Eigen::Matrix<float, 259, Eigen::Dynamic>* junctions, int session){
   lines.clear();
@@ -98,21 +153,10 @@ bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float
   bool good_infer = false;
 #if AIRSLAM_WITH_KORNIA
   if(_kornia){
-    const KorniaFrontendConfig& kc = _plnet_config.kornia;
-    if(kc.clahe || kc.bilateral || kc.unsharp){
-      cv::Mat prepared;
-      {
-        ScopedStage stage("feature.preprocess");
-        prepared = PreprocessImage(image, kc);
-      }
-      good_infer = _kornia->Detect(prepared, features);
-    }else{
-      good_infer = _kornia->Detect(image, features);
-    }
-    if(!good_infer){
-      std::cout << "Failed when extracting point features !" << std::endl;
-    }
-    return good_infer;
+    // lines in the left image; in the right one only when they are asked for (frontend.lines: 2)
+    const int lines_mode = _plnet_config.kornia.lines;
+    const bool with_lines = lines_mode > 1 || (lines_mode == 1 && session == 0);
+    return DetectKornia(image, features, with_lines ? &lines : nullptr);
   }
 #endif
 #if AIRSLAM_WITH_TENSORRT
@@ -138,7 +182,10 @@ bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float
 }
 
 bool FeatureDetector::Detect(cv::Mat& image, Eigen::Matrix<float, 259, Eigen::Dynamic> &features, int session){
-  if(!_use_superpoint || _kornia){
+  if(_kornia){
+    return DetectKornia(image, features, nullptr);  // frames between keyframes: points only
+  }
+  if(!_use_superpoint){
     std::vector<Eigen::Vector4d> lines;
     return DetectKeyframeFeatures(image, features, lines, nullptr, session);
   }

@@ -38,6 +38,10 @@ public:
   bool UsePLNet() const { return _use_plnet; }
 
 private:
+  // DISK keypoints (kornia) after the image preprocessing; with lines != nullptr also line segments
+  bool DetectKornia(cv::Mat& image, Eigen::Matrix<float, 259, Eigen::Dynamic> &features,
+      std::vector<Eigen::Vector4d>* lines);
+
   // Detects points (and, with PLNet, lines and junctions) on one image with the keyframe detector.
   bool DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float, 259, Eigen::Dynamic> &features,
       std::vector<Eigen::Vector4d>& lines, Eigen::Matrix<float, 259, Eigen::Dynamic>* junctions, int session);
