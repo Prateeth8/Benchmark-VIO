@@ -83,11 +83,15 @@ python -c "import lightglue" 2>/dev/null \
 
 echo "--- SupeRANSAC (pysuperansac, C++ build)"
 if ! python -c "import pysuperansac" 2>/dev/null; then
-  if [ ! -d "$SRC/superansac/.git" ]; then
-    git clone --recursive https://github.com/danini/superansac.git "$SRC/superansac"
+  # Cloned next to the repository, not into $DEPS_DIR: the /workspace network
+  # volume refuses chmod, which makes "git clone" fail there.
+  SUPERANSAC_SRC="${SUPERANSAC_SRC:-$(dirname "$REPO")/superansac-src}"
+  if [ ! -f "$SUPERANSAC_SRC/setup.py" ] && [ ! -f "$SUPERANSAC_SRC/pyproject.toml" ]; then
+    rm -rf "$SUPERANSAC_SRC" "$SRC/superansac"
+    git clone --recursive https://github.com/danini/superansac.git "$SUPERANSAC_SRC"
   fi
   # lets its CMake find the pybind11 of this environment, if it looks for one
-  pybind11_DIR="$(python -m pybind11 --cmakedir)" python -m pip install "$SRC/superansac"
+  pybind11_DIR="$(python -m pybind11 --cmakedir)" python -m pip install "$SUPERANSAC_SRC"
 fi
 
 python - <<'PYEOF'
