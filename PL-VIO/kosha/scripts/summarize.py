@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the results of one run name for several sequences as a table.
 
-    python scripts/summarize.py --run-name full_20261229_120000 R_01_easy R_02_easy R_03_easy
+    python scripts/summarize.py --run-name full_20261230_120000_xfeat R_01_easy R_02_easy
 """
 
 from __future__ import annotations

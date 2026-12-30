@@ -5,9 +5,10 @@
 #   git clone -b plvio-disk-lightglue https://github.com/Prateeth8/Benchmark-VIO.git /root/plvio/Benchmark-VIO
 #   bash /root/plvio/Benchmark-VIO/PL-VIO/kosha/scripts/setup_pod.sh
 #
-#   1. system packages (compiler, CMake, Eigen, OpenCV, glog),
+#   1. system packages (compiler, CMake, Eigen, OpenCV, glog, Boost),
 #   2. Python environment <repo>/PL-VIO/.venv: created, pip upgraded,
-#      requirements installed,
+#      requirements installed; then LightGlue (ALIKED) and SupeRANSAC from
+#      their repositories, and the network weights fetched once,
 #   3. Ceres Solver: the system package if it is older than 2.2, otherwise
 #      Ceres 2.1.0 built into $DEPS_DIR (PL-VIO needs ceres::LocalParameterization,
 #      which 2.2 removed),
@@ -24,6 +25,8 @@
 #                        that it survives a pod restart; without /workspace:
 #                        <repo>/../benchmark-vio-build/plvio)
 #   CERES_FROM_SOURCE=1  build Ceres 2.1.0 even if the system package would do
+#   SKIP_WEIGHTS=1       do not fetch the network weights now (they are fetched
+#                        at the first run of each front end instead)
 #   JOBS                 parallel compile jobs   (default: number of CPUs, at most 16)
 #
 # Note: RunPod wipes /root when a pod restarts. The repository and .venv then
@@ -60,7 +63,8 @@ $SUDO apt-get update
 $SUDO apt-get install -y --no-install-recommends \
   ca-certificates git wget pkg-config build-essential cmake \
   python3 python3-venv python3-dev python3-pip \
-  libeigen3-dev libopencv-dev libgoogle-glog-dev libgflags-dev
+  libeigen3-dev libopencv-dev libgoogle-glog-dev libgflags-dev \
+  libopencv-contrib-dev libboost-all-dev libarpack++2-dev libarpack2-dev libsuperlu-dev
 
 echo "==> 2/4 Python environment"
 if [ ! -x "$VENV/bin/python" ]; then
@@ -70,21 +74,59 @@ fi
 source "$VENV/bin/activate"
 python -m pip install --upgrade pip
 python -m pip install -r "$KOSHA/requirements.txt"
+
+mkdir -p "$SRC" "$PREFIX"
+
+echo "--- LightGlue (ALIKED + LightGlue)"
+python -c "import lightglue" 2>/dev/null \
+  || python -m pip install "git+https://github.com/cvg/LightGlue.git"
+
+echo "--- SupeRANSAC (pysuperansac, C++ build)"
+if ! python -c "import pysuperansac" 2>/dev/null; then
+  if [ ! -d "$SRC/superansac/.git" ]; then
+    git clone --recursive https://github.com/danini/superansac.git "$SRC/superansac"
+  fi
+  # lets its CMake find the pybind11 of this environment, if it looks for one
+  pybind11_DIR="$(python -m pybind11 --cmakedir)" python -m pip install "$SRC/superansac"
+fi
+
 python - <<'PYEOF'
-import cv2, kornia, torch
+import cv2, kornia, torch, torchvision, transformers
 print("torch", torch.__version__, "| cuda available:", torch.cuda.is_available(),
-      "| kornia", kornia.__version__, "| opencv", cv2.__version__)
+      "| kornia", kornia.__version__, "| transformers", transformers.__version__,
+      "| opencv", cv2.__version__)
 assert hasattr(cv2, "USAC_MAGSAC"), "this OpenCV has no MAGSAC++"
 assert hasattr(cv2, "line_descriptor"), (
     "cv2 has no line_descriptor module: another OpenCV wheel shadows "
     "opencv-contrib-python-headless (pip uninstall opencv-python opencv-python-headless, "
     "then pip install --force-reinstall opencv-contrib-python-headless)")
+import lightglue, pysuperansac
+s = pysuperansac.RANSACSettings()
+s.sampler = pysuperansac.SamplerType.PROSAC
+s.scoring = pysuperansac.ScoringType.MAGSAC
+s.local_optimization = pysuperansac.LocalOptimizationType.NestedRANSAC
+s.final_optimization = pysuperansac.LocalOptimizationType.LSQ
+print("lightglue and pysuperansac import; SupeRANSAC settings as used by kosha_plvio/ransac.py exist")
 if not torch.cuda.is_available():
-    print("WARNING: torch does not see a GPU; the front end would run on the CPU (slow)")
+    print("WARNING: torch does not see a GPU; the front ends would run on the CPU (slow)")
 PYEOF
 
+if [ "${SKIP_WEIGHTS:-0}" != 1 ]; then
+  echo "--- network weights (XFeat + LighterGlue, ALIKED + LightGlue, Efficient LoFTR)"
+  (cd "$KOSHA" && python - <<'PYEOF'
+from kosha_plvio.backends import make_backend
+for name in ("xfeat", "aliked"):
+    backend = make_backend(name)
+    print("loaded:", backend.name, "on", backend.device)
+    del backend
+from kosha_plvio.eloftr import SemiDenseMatcher
+m = SemiDenseMatcher()
+print("loaded: Efficient LoFTR on", m.device)
+PYEOF
+  )
+fi
+
 echo "==> 3/4 Ceres Solver"
-mkdir -p "$SRC" "$PREFIX"
 CMAKE_PREFIX=()
 ceres_candidate="$(apt-cache policy libceres-dev 2>/dev/null | awk '/Candidate:/ {print $2}')"
 use_system=0
@@ -138,7 +180,7 @@ cat <<EOT
 Done. Next:
   source $VENV/bin/activate
   cd $KOSHA
-  bash scripts/run_benchmark.sh smoke     # unit tests + 300 images of R_01_easy, checks every stage
-  bash scripts/run_benchmark.sh small     # 1000 images of R_01_easy, compared with GT
-  bash scripts/run_benchmark.sh full      # R_01_easy, R_02_easy, R_03_easy complete, compared with GT
+  bash scripts/run_benchmark.sh smoke     # unit tests + 300 images of R_01_easy with each algorithm
+  bash scripts/run_benchmark.sh small     # 1000 images of R_01_easy with each algorithm, compared with GT
+  bash scripts/run_benchmark.sh full      # R_01_easy and R_02_easy complete with each algorithm, compared with GT
 EOT

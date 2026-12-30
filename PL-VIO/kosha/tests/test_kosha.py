@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks of the Python side that need no GPU, no network weights and no
 PL-VIO binary: calibration conversion, MAGSAC++ outlier rejection, track
-start rule, line tracker, KLT baseline tracker, feature file, and the whole
+start rule, the robust estimators (SupeRANSAC when it is installed), line
+tracker, KLT baseline tracker, feature file, and the whole
 run_plvio.py on a small synthetic sequence with a stand-in for plvio_offline.
 
     python tests/test_kosha.py
@@ -229,10 +230,11 @@ def test_calibration(tmp: Path) -> None:
     assert np.isclose(imu_noise(b, "datasheet", 1000.0)["acc_n"], kosha["acc_n"])
 
 
-def test_magsac() -> None:
+def synthetic_matches():
+    """200 matches of a moving pinhole camera with 0.3 px noise; the first 40
+    are wrong. Returns (pixels a, pixels b, K, (width, height), confidence)."""
     from scipy.spatial.transform import Rotation
 
-    cv2.setRNGSeed(0)
     rng = np.random.default_rng(1)
     X = np.column_stack([rng.uniform(-2, 2, 200), rng.uniform(-1.5, 1.5, 200), rng.uniform(3, 8, 200)])
     R = Rotation.from_rotvec([0.02, -0.05, 0.01]).as_matrix()
@@ -243,12 +245,48 @@ def test_magsac() -> None:
     pa = f * X[:, :2] / X[:, 2:] + K[:2, 2] + rng.normal(0.0, 0.3, (200, 2))
     pb = f * Xb[:, :2] / Xb[:, 2:] + K[:2, 2] + rng.normal(0.0, 0.3, (200, 2))
     pb[:40] += rng.uniform(12.0, 50.0, (40, 2))  # 40 wrong matches
+    confidence = rng.uniform(0.5, 1.0, 200)
+    confidence[:40] *= 0.5  # wrong matches tend to be less confident
+    return pa, pb, K, (640, 480), confidence
+
+
+def test_magsac() -> None:
+    cv2.setRNGSeed(0)
+    pa, pb, K, _, _ = synthetic_matches()
     inl, used = magsac_inliers(pa, pb, K, 1.5)
     assert used
     assert inl[40:].mean() > 0.9, inl[40:].mean()
     assert inl[:40].mean() < 0.1, inl[:40].mean()
     few, used = magsac_inliers(pa[:5], pb[:5], K, 1.5)
     assert not used and few.all()
+
+
+def test_verify_matches() -> None:
+    from kosha_plvio.ransac import RansacConfig, superansac_available, verify_matches
+
+    pa, pb, K, size, confidence = synthetic_matches()
+    methods = ["magsac"]
+    if superansac_available():
+        methods.append("superansac")
+    else:
+        print("        (pysuperansac is not installed here: SupeRANSAC not tested)")
+    for method in methods:
+        cv2.setRNGSeed(0)
+        cfg = RansacConfig(method=method, threshold_px=1.5)
+        for _ in range(2):  # twice: the settings must not change between calls
+            inl, used = verify_matches(pa, pb, K, size, cfg, confidence)
+            assert used, method
+            assert inl.shape == (200,) and inl.dtype == bool
+            assert inl[40:].mean() > 0.8, (method, inl[40:].mean())
+            assert inl[:40].mean() < 0.15, (method, inl[:40].mean())
+        few, used = verify_matches(pa[:5], pb[:5], K, size, cfg, confidence[:5])
+        assert not used and few.all()
+    try:
+        verify_matches(pa, pb, K, size, RansacConfig(method="nope"), confidence)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown estimator accepted")
 
 
 def test_track_start() -> None:
@@ -385,7 +423,8 @@ def test_end_to_end(tmp: Path) -> None:
 
 
 def main() -> int:
-    tests = [test_calibration, test_magsac, test_track_start, test_lines, test_klt, test_end_to_end]
+    tests = [test_calibration, test_magsac, test_verify_matches, test_track_start, test_lines,
+             test_klt, test_end_to_end]
     failed = 0
     for test in tests:
         with tempfile.TemporaryDirectory(prefix="kosha_plvio_test_") as tmp:

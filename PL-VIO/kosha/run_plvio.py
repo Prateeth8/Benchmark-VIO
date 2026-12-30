@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""PL-VIO with the Kosha learned front end on LaMAria sequences.
+"""PL-VIO with a learned point front end on LaMAria sequences.
 
-    python run_plvio.py R_01_easy                       one sequence
-    python run_plvio.py R_01_easy --max-frames 1000     first 1000 images
-    python run_plvio.py R_01_easy R_02_easy R_03_easy   several
+    python run_plvio.py R_01_easy --frontend xfeat      Algorithm 1: XFeat + LighterGlue -> SupeRANSAC
+    python run_plvio.py R_01_easy --frontend aliked     Algorithm 2: ALIKED + LightGlue  -> SupeRANSAC
+    python run_plvio.py R_01_easy --frontend eloftr     Algorithm 3: Efficient LoFTR     -> SupeRANSAC
     python run_plvio.py R_01_easy --frontend klt        PL-VIO's own point tracker (baseline)
-    python run_plvio.py R_01_easy --lines none          points only
+    python run_plvio.py R_01_easy R_02_easy             several sequences
+    python run_plvio.py R_01_easy --max-frames 1000     first 1000 images
 
     reads   <data-root>/<tag>/{cam0,imu0,calibration.json,gt/pose_gt.txt}
     writes  <output-root>/<tag>/<run-name>/      results of this run
@@ -16,9 +17,9 @@ Explicit paths instead of a tag:
     python run_plvio.py --dataset-path <asl dir> --calib <calibration.json> \
         --gt <pose file> --output <dir>
 
-Three stages:
-  1. front end   points: DISK + LightGlue + MAGSAC++ (or KLT for the baseline);
-                 lines: LSD + LBD as in PL-VIO. Written to a feature file.
+Three stages; only the first differs between the algorithms:
+  1. front end   points: one of the algorithms above; lines: LSD + LBD as in
+                 PL-VIO. Written to a feature file.
   2. estimator   PL-VIO's sliding-window optimizer (C++, plvio_offline) reads
                  the feature file and the IMU samples.
   3. evaluate    ATE, APE rotation, RTE, RRE against the ground truth, with the
@@ -64,6 +65,10 @@ BINARY_CANDIDATES = [
 
 # Messages of the estimator that explain a failed or late initialization.
 EXIT_NOT_INITIALIZED = 3
+# PL-VIO's configurations stop the sliding-window solver after 8 iterations to
+# stay real time. Offline there is no such limit.
+DEFAULT_ITERATIONS = 30
+LEARNED = ("xfeat", "aliked", "eloftr", "disk")
 
 
 class NotInitialized(RuntimeError):
@@ -121,17 +126,23 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--io-workers", type=int, default=16, help="threads reading images ahead")
 
     g = p.add_argument_group("front end")
-    g.add_argument("--frontend", choices=["disk", "klt"], default="disk",
-                   help="disk: DISK + LightGlue + MAGSAC++; klt: PL-VIO's own point tracker "
-                        "(KLT + RANSAC), for the baseline")
+    g.add_argument("--frontend", choices=["xfeat", "aliked", "eloftr", "disk", "klt"],
+                   default="xfeat",
+                   help="xfeat: XFeat + LighterGlue; aliked: ALIKED + LightGlue; eloftr: "
+                        "Efficient LoFTR; disk: DISK + LightGlue (first front end); klt: "
+                        "PL-VIO's own point tracker (KLT + RANSAC), for the baseline")
+    g.add_argument("--ransac", choices=["superansac", "magsac"], default="superansac",
+                   help="robust essential matrix that verifies the matches (not used by klt)")
+    g.add_argument("--ransac-px", type=float, default=1.5,
+                   help="inlier threshold of the robust estimator [px]")
     g.add_argument("--lines", choices=["lsd", "none"], default="lsd",
                    help="lsd: PL-VIO's line features (LSD + LBD); none: points only")
-    g.add_argument("--max-detections", type=int, default=1024, help="DISK keypoints per image")
+    g.add_argument("--max-detections", type=int, default=1024,
+                   help="keypoints per image (xfeat, aliked, disk)")
     g.add_argument("--grid-size", type=int, default=40,
                    help="new tracks: one per empty cell of this size [px]")
     g.add_argument("--max-tracks", type=int, default=300,
                    help="no new tracks beyond this many points per image (0: no limit)")
-    g.add_argument("--magsac-px", type=float, default=1.5, help="MAGSAC++ threshold [px]")
 
     g = p.add_argument_group("estimator")
     g.add_argument("--imu-noise", choices=["kosha", "datasheet", "plvio"], default="kosha",
@@ -140,8 +151,20 @@ def parse_args() -> argparse.Namespace:
                         "converted; plvio: the values PL-VIO ships for EuRoC")
     g.add_argument("--imu-noise-scale", type=float, default=1.0,
                    help="multiplies the four IMU noise values")
+    g.add_argument("--iterations", type=int, default=DEFAULT_ITERATIONS,
+                   help="solver iterations per image of the sliding-window optimization "
+                        "(max_num_iterations; PL-VIO's real-time configuration uses 8)")
+    g.add_argument("--estimate-extrinsic", type=int, choices=[0, 1], default=1,
+                   help="1: the estimator refines the camera pose in the IMU frame around the "
+                        "calibrated value; 0: the calibrated value is kept fixed")
+    g.add_argument("--imu-intrinsics", default="auto",
+                   help="imu_intrinsics.json of Basalt-VIO-Kosha's check_calibration.py (gyroscope "
+                        "matrix, both biases): corrects the raw IMU samples. auto: use the file "
+                        "if one is found for the sequence; none: raw samples")
+    g.add_argument("--imu-time-shift-ms", type=float, default=0.0,
+                   help="added to the IMU timestamps (camera-IMU time offset)")
     g.add_argument("--plvio-set", action="append", default=[], metavar="KEY=VALUE",
-                   help="override an estimator setting, e.g. --plvio-set max_num_iterations=15 "
+                   help="override an estimator setting, e.g. --plvio-set keyframe_parallax=8 "
                         "(max_solver_time, max_num_iterations, keyframe_parallax, acc_n, gyr_n, "
                         "acc_w, gyr_w, g_norm, estimate_extrinsic); may be repeated")
     g.add_argument("--verbose-estimator", action="store_true",
@@ -184,15 +207,21 @@ def parse_overrides(items):
 def frontend_settings(args, calib, first_image_ns: int):
     """Everything the content of the feature file depends on."""
     from kosha_plvio.lines import LineConfig
+    from kosha_plvio.ransac import RansacConfig
 
-    if args.frontend == "disk":
-        from kosha_plvio.frontend import FrontendConfig
-        point_cfg = FrontendConfig(
-            max_detections=args.max_detections, grid_size=args.grid_size,
-            max_tracks=args.max_tracks, magsac_px_threshold=args.magsac_px)
-    else:
+    ransac = RansacConfig(method=args.ransac, threshold_px=args.ransac_px)
+    if args.frontend == "klt":
         from kosha_plvio.klt import KltConfig
         point_cfg = KltConfig()
+    elif args.frontend == "eloftr":
+        from kosha_plvio.frontend_eloftr import EloftrConfig
+        point_cfg = EloftrConfig(grid_size=args.grid_size, max_tracks=args.max_tracks,
+                                 ransac=ransac)
+    else:
+        from kosha_plvio.frontend import FrontendConfig
+        point_cfg = FrontendConfig(
+            detector=args.frontend, max_detections=args.max_detections,
+            grid_size=args.grid_size, max_tracks=args.max_tracks, ransac=ransac)
     return {
         "frontend": args.frontend,
         "points": asdict(point_cfg),
@@ -214,21 +243,33 @@ def features_dir(args, settings: dict, out_root_for_tag: Path) -> Path:
 def run_frontend(args, dataset, calib, indices, work_dir: Path, settings: dict, point_cfg) -> None:
     import cv2
 
-    cv2.setRNGSeed(0)  # MAGSAC++ / RANSAC sampling: repeatable runs
-    if args.frontend == "disk":
-        import torch
-        from kosha_plvio.frontend import LearnedFrontend
-
-        torch.manual_seed(0)
-        frontend = LearnedFrontend(calib, point_cfg, args.device)
-        print(f"front end: {frontend.name} on {frontend.device}")
-        if frontend.device.type != "cuda":
-            print("WARNING: no GPU visible to torch; DISK and LightGlue run on the CPU (slow)")
-    else:
+    cv2.setRNGSeed(0)  # RANSAC sampling of OpenCV: repeatable runs
+    if args.frontend == "klt":
         from kosha_plvio.klt import KltFrontend
 
         frontend = KltFrontend(calib, point_cfg)
         print(f"front end: {frontend.name}")
+    else:
+        import torch
+        from kosha_plvio.ransac import superansac_available
+
+        if args.ransac == "superansac" and not superansac_available():
+            raise SystemExit(
+                "SupeRANSAC (Python module pysuperansac) is not installed in this environment.\n"
+                f"Install it with:  bash {HERE / 'scripts' / 'setup_pod.sh'}\n"
+                "or run with --ransac magsac (MAGSAC++ of OpenCV).")
+        torch.manual_seed(0)
+        if args.frontend == "eloftr":
+            from kosha_plvio.frontend_eloftr import EloftrFrontend
+
+            frontend = EloftrFrontend(calib, point_cfg, args.device)
+        else:
+            from kosha_plvio.frontend import LearnedFrontend
+
+            frontend = LearnedFrontend(calib, point_cfg, args.device)
+        print(f"front end: {frontend.name} on {frontend.device}")
+        if frontend.device.type != "cuda":
+            print("WARNING: no GPU visible to torch; the networks run on the CPU (slow)")
     tracker = None
     if args.lines == "lsd":
         from kosha_plvio.lines import LineTracker
@@ -239,6 +280,99 @@ def run_frontend(args, dataset, calib, indices, work_dir: Path, settings: dict, 
         io_workers=args.io_workers)
     print(f"front end: {meta['frames']} images in {meta['seconds']:.1f} s "
           f"({meta['frames'] / max(meta['seconds'], 1e-9):.1f} fps) -> {work_dir / extract.FEATURES}")
+
+
+# ------------------------------------------------------------ IMU samples ----
+
+
+def find_imu_intrinsics(args) -> str:
+    """Path of the imu_intrinsics.json to apply, or "" for none."""
+    choice = args.imu_intrinsics
+    if choice in ("none", ""):
+        return ""
+    if choice != "auto":
+        if not Path(choice).is_file():
+            raise SystemExit(f"--imu-intrinsics: {choice} does not exist")
+        return choice
+    candidates = []
+    if args.dataset_path:
+        candidates.append(Path(args.dataset_path) / "imu_intrinsics.json")
+    if args.tag:
+        candidates.append(Path(args.output_root) / args.tag / "imu_intrinsics.json")
+        # where check_calibration.py of Basalt-VIO-Kosha writes it
+        kosha_out = Path(args.output_root).parent.parent / "basalt-vio-out"
+        if kosha_out.is_dir():
+            candidates += sorted(kosha_out.glob(f"*/{args.tag}/*/imu_intrinsics.json"), reverse=True)
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def load_imu_intrinsics(path: str):
+    """imu_intrinsics.json -> (gyro matrix 3x3, gyro bias, accel bias), as in
+    Basalt-VIO-Kosha: gyro = M @ gyro_raw - gyro_bias; accel = accel_raw - accel_bias."""
+    with open(path) as f:
+        d = json.load(f)
+    M = np.asarray(d.get("gyro_matrix", np.eye(3)), dtype=np.float64).reshape(3, 3)
+    bg = np.asarray(d.get("gyro_bias", [0, 0, 0]), dtype=np.float64).reshape(3)
+    ba = np.asarray(d.get("accel_bias", [0, 0, 0]), dtype=np.float64).reshape(3)
+    if not (np.isfinite(M).all() and np.isfinite(bg).all() and np.isfinite(ba).all()):
+        raise SystemExit(f"{path}: values are not finite")
+    if np.abs(M - np.eye(3)).max() > 0.1 or np.abs(bg).max() > 0.2 or np.abs(ba).max() > 3.0:
+        raise SystemExit(f"{path}: implausible IMU intrinsics (matrix {M.tolist()}, gyro bias "
+                         f"{bg.tolist()}, accel bias {ba.tolist()})")
+    return M, bg, ba
+
+
+def prepare_imu(args, dataset, out_dir: Path, summary: dict) -> Path:
+    """The IMU file given to the estimator: the sequence's own imu0/data.csv,
+    or a corrected copy in the result folder."""
+    raw = dataset.root / "imu0" / "data.csv"
+    intr = find_imu_intrinsics(args)
+    shift_ns = int(round(args.imu_time_shift_ms * 1e6))
+    summary.update(imu_intrinsics=intr or None, imu_time_shift_ms=args.imu_time_shift_ms)
+    if not intr and shift_ns == 0:
+        print("IMU samples are used raw (no imu_intrinsics.json found or given): the LaMAria "
+              "ASL folders hold samples without the factory rectification; the estimator has "
+              "to absorb the difference in its biases")
+        return raw
+    gyro, accel = dataset.gyro, dataset.accel
+    if intr:
+        M, bg, ba = load_imu_intrinsics(intr)
+        gyro = gyro @ M.T - bg
+        accel = accel - ba
+        print(f"IMU intrinsics from {intr}: gyroscope bias {np.round(np.degrees(bg), 3)} deg/s, "
+              f"scale {np.round(np.diag(M), 4)}, accelerometer bias {np.round(ba, 3)} m/s^2")
+    if shift_ns:
+        print(f"IMU timestamps shifted by {args.imu_time_shift_ms:+.2f} ms")
+    path = out_dir / "imu_corrected.csv"
+    with open(path, "w") as f:
+        f.write("#timestamp [ns],w_x [rad/s],w_y,w_z,a_x [m/s^2],a_y,a_z\n")
+        for t, w, a in zip(dataset.imu_t_ns + shift_ns, gyro, accel):
+            f.write(f"{int(t)},{w[0]:.9f},{w[1]:.9f},{w[2]:.9f},{a[0]:.9f},{a[1]:.9f},{a[2]:.9f}\n")
+    return path
+
+
+def extrinsics_change(path: Path):
+    """plvio_extrinsics.txt -> (rotation [deg], translation [mm]) between the
+    calibrated and the estimated camera pose in the IMU frame, or None."""
+    from scipy.spatial.transform import Rotation
+
+    rows = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                tok = line.split()
+                if len(tok) == 8 and not line.startswith("#"):
+                    rows[tok[0]] = np.array([float(v) for v in tok[1:]])
+    except OSError:
+        return None
+    if "calibrated" not in rows or "estimated" not in rows:
+        return None
+    c, e = rows["calibrated"], rows["estimated"]
+    d = Rotation.from_quat(c[:4]).inv() * Rotation.from_quat(e[:4])
+    return float(np.degrees(d.magnitude())), float(1e3 * np.linalg.norm(e[4:] - c[4:]))
 
 
 # ----------------------------------------------------------------- stage 2 ----
@@ -326,7 +460,8 @@ def run_sequence(args: argparse.Namespace) -> None:
     with open(out_dir / "run_config.json", "w") as f:
         json.dump({"command": " ".join(shlex.quote(a) for a in sys.argv), "options": vars(args)},
                   f, indent=2)
-    summary = {"frontend": args.frontend, "lines": args.lines, "imu_noise": args.imu_noise}
+    summary = {"frontend": args.frontend, "ransac": args.ransac if args.frontend in LEARNED else None,
+               "lines": args.lines, "imu_noise": args.imu_noise}
 
     def save_summary():
         with open(out_dir / "run_summary.json", "w") as f:
@@ -353,8 +488,14 @@ def run_sequence(args: argparse.Namespace) -> None:
     # --- configuration of the estimator --------------------------------------------
     noise = imu_noise(calib, args.imu_noise, rate, args.imu_noise_scale)
     config_path = out_dir / "plvio_config.yaml"
-    settings_written = write_plvio_config(
-        str(config_path), calib, noise, parse_overrides(args.plvio_set))
+    overrides = {"max_num_iterations": float(args.iterations),
+                 "estimate_extrinsic": float(args.estimate_extrinsic)}
+    overrides.update(parse_overrides(args.plvio_set))
+    settings_written = write_plvio_config(str(config_path), calib, noise, overrides)
+    print(f"estimator: {int(settings_written['max_num_iterations'])} solver iterations per image "
+          f"(PL-VIO real time: 8), camera-IMU extrinsics "
+          + ("refined online around the calibration" if settings_written["estimate_extrinsic"]
+             else "fixed to the calibration"))
     print(f"IMU noise ({args.imu_noise}, x{args.imu_noise_scale:g}, per sample at {rate:.0f} Hz): "
           f"acc_n {settings_written['acc_n']:.4g}, gyr_n {settings_written['gyr_n']:.4g}, "
           f"acc_w {settings_written['acc_w']:.4g}, gyr_w {settings_written['gyr_w']:.4g}")
@@ -381,9 +522,9 @@ def run_sequence(args: argparse.Namespace) -> None:
           f"{info['tracked_median']:.0f} tracked from the previous image "
           f"(of {info['matched_median']:.0f} matches); median track age "
           f"{info['track_age_median']:.0f} images")
-    if args.frontend == "disk":
-        print(f"outlier rejection: MAGSAC++ on {info['magsac_frames']} of {max(num_frames - 1, 1)} "
-              "image pairs")
+    if args.frontend in LEARNED:
+        print(f"outlier rejection: {'SupeRANSAC' if args.ransac == 'superansac' else 'MAGSAC++'} "
+              f"on {info['magsac_frames']} of {max(num_frames - 1, 1)} image pairs")
     if args.lines == "lsd":
         print(f"lines per image: median {info['lines_median']:.0f}, "
               f"{info['lines_tracked_median']:.0f} tracked from the previous image")
@@ -400,9 +541,10 @@ def run_sequence(args: argparse.Namespace) -> None:
     frames_csv = out_dir / "plvio_frames.csv"
     if frames_csv.exists():
         frames_csv.unlink()
+    imu_path = prepare_imu(args, dataset, out_dir, summary)
     cmd = [str(binary), "--config", str(config_path),
            "--features", str(work_dir / extract.FEATURES),
-           "--imu", str(dataset.root / "imu0" / "data.csv"),
+           "--imu", str(imu_path),
            "--output-dir", str(out_dir), "--max-frames", str(num_frames)]
     if args.lines == "none":
         cmd.append("--no-lines")
@@ -428,6 +570,12 @@ def run_sequence(args: argparse.Namespace) -> None:
     print(f"estimator: {len(est_rows)} images, {num_poses} with a pose "
           f"({100.0 * num_poses / max(num_frames, 1):.1f} %), first pose at image "
           f"{first_pose if first_pose is not None else '-'}, {restarts} restarts")
+    change = extrinsics_change(out_dir / "plvio_extrinsics.txt")
+    if change is not None and settings_written["estimate_extrinsic"]:
+        summary.update(extrinsic_rotation_change_deg=round(change[0], 4),
+                       extrinsic_translation_change_mm=round(change[1], 3))
+        print(f"camera-IMU extrinsics, estimated against calibrated: rotation {change[0]:.3f} deg, "
+              f"translation {change[1]:.1f} mm")
     if any(messages.values()):
         print("initialization attempts that failed: "
               + ", ".join(f"{k}: {v}" for k, v in messages.items() if v))

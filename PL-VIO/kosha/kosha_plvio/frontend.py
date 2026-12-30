@@ -1,58 +1,48 @@
-"""Learned point front end for PL-VIO: DISK keypoints, LightGlue matching and
-MAGSAC++ outlier rejection.
+"""Learned point front ends for PL-VIO with a detector: keypoints, LightGlue
+matching and a robust essential matrix (SupeRANSAC, or MAGSAC++).
 
-It is the first front end of Basalt-VIO-Kosha (``kosha_vio/frontend.py`` of
-the commit "Add Kosha VIO") without its stereo part, because PL-VIO is
-monocular. It replaces PL-VIO's ``feature_tracker`` node (Shi-Tomasi corners,
-KLT optical flow, RANSAC fundamental matrix) and produces what that node
-publishes: for every image a set of ``track id -> point``, where one id
-denotes one landmark across frames.
+    Algorithm 1   XFeat  + LighterGlue  -> SupeRANSAC      (--frontend xfeat)
+    Algorithm 2   ALIKED + LightGlue    -> SupeRANSAC      (--frontend aliked)
+    earlier       DISK   + LightGlue    -> MAGSAC++        (--frontend disk --ransac magsac)
 
-Track management:
+It replaces PL-VIO's ``feature_tracker`` node (Shi-Tomasi corners, KLT optical
+flow, RANSAC fundamental matrix) and produces what that node publishes: for
+every image a set of ``track id -> point``, where one id denotes one landmark
+across frames. Everything after it is PL-VIO.
+
+Track management (as in ``kosha_vio/frontend.py`` of Basalt-VIO-Kosha, without
+its stereo part: PL-VIO is monocular):
   * temporal: the active tracks of the previous image are matched to the
-    detections of the current image (LightGlue) and verified with an essential
-    matrix estimated by MAGSAC++ (pixel positions and the camera matrix);
+    detections of the current image and verified with the essential matrix;
   * new tracks are started only in grid cells without a tracked point (best
-    DISK score per cell), so the landmarks stay bounded and evenly spread.
+    detector score per cell), so the landmarks stay bounded and evenly spread.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
-import kornia.feature as KF
 import numpy as np
 import torch
 
+from .backends import make_backend
 from .calibration import Calibration
-from .tracks import PointObservations, magsac_inliers, start_tracks_in_empty_cells
+from .ransac import RansacConfig, verify_matches
+from .tracks import PointObservations, start_tracks_in_empty_cells
 
 
 @dataclass
 class FrontendConfig:
-    # DISK detector
-    disk_weights: str = "depth"
+    detector: str = "xfeat"  # xfeat, aliked or disk
     max_detections: int = 1024
-    detection_window: int = 5
-    score_threshold: float = 0.0
-    border: int = 4  # discard detections closer than this to the image border
-    amp: bool = True  # mixed precision for DISK on CUDA
 
     # Track management
     grid_size: int = 40  # new tracks: at most one per empty cell of this size
     max_tracks: int = 300  # no new tracks beyond this many per image (0: no limit)
 
-    # LightGlue matcher
-    lg_filter_threshold: float = 0.1
-    lg_depth_confidence: float = 0.95
-    lg_width_confidence: float = 0.99
-
-    # MAGSAC++ (temporal verification)
-    magsac_px_threshold: float = 1.5
-    magsac_confidence: float = 0.999
-    magsac_max_iters: int = 2000
-    magsac_min_matches: int = 12
+    # Robust essential matrix
+    ransac: RansacConfig = field(default_factory=RansacConfig)
 
 
 @dataclass
@@ -64,103 +54,16 @@ class _ActiveTracks:
     ages: np.ndarray  # (N,) int64
 
 
-def load_pretrained(build):
-    """Build a kornia model with pretrained weights.
-
-    The official DISK checkpoint is stored in PyTorch's pre-1.6 format, which
-    newer PyTorch refuses to read with ``weights_only=True`` (what recent
-    kornia versions request). If the normal load fails, retry with a full
-    unpickle. The files come from the kornia / DISK authors' own repositories.
-    """
-    try:
-        return build()
-    except Exception as first_error:  # kornia wraps the unpickling error
-        if "weights_only" not in str(first_error):
-            raise
-        original = torch.load
-
-        def legacy_load(*args, **kwargs):
-            kwargs["weights_only"] = False
-            return original(*args, **kwargs)
-
-        torch.load = legacy_load
-        try:
-            return build()
-        finally:
-            torch.load = original
-
-
 class LearnedFrontend:
-    name = "DISK + LightGlue + MAGSAC++"
-
     def __init__(self, calib: Calibration, cfg: Optional[FrontendConfig] = None, device=None):
         self.cfg = cfg or FrontendConfig()
         self.calib = calib
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-
-        self.disk = load_pretrained(lambda: KF.DISK.from_pretrained(self.cfg.disk_weights))
-        self.disk = self.disk.to(self.device).eval()
-        self.matcher = (
-            load_pretrained(
-                lambda: KF.LightGlue(
-                    "disk",
-                    filter_threshold=self.cfg.lg_filter_threshold,
-                    depth_confidence=self.cfg.lg_depth_confidence,
-                    width_confidence=self.cfg.lg_width_confidence,
-                )
-            )
-            .to(self.device)
-            .eval()
-        )
+        self.backend = make_backend(self.cfg.detector, device, self.cfg.max_detections)
+        self.device = self.backend.device
+        estimator = "SupeRANSAC" if self.cfg.ransac.method == "superansac" else "MAGSAC++"
+        self.name = f"{self.backend.name} + {estimator}"
         self._prev: Optional[_ActiveTracks] = None
         self._next_id = 0
-
-    # ------------------------------------------------------------ detection --
-
-    def _detect(self, image: torch.Tensor):
-        """image (1,1,H,W) -> keypoints (N,2), descriptors (N,D), scores (N,)."""
-        cfg = self.cfg
-        h, w = image.shape[-2:]
-        rgb = image.repeat(1, 3, 1, 1)
-
-        use_amp = cfg.amp and self.device.type == "cuda"
-        with torch.autocast(device_type=self.device.type, enabled=use_amp):
-            f = self.disk(
-                rgb,
-                n=cfg.max_detections,
-                window_size=cfg.detection_window,
-                score_threshold=cfg.score_threshold,
-                pad_if_not_divisible=True,
-            )[0]
-
-        k = f.keypoints.float()
-        d = f.descriptors.float()
-        s = f.detection_scores.float()
-        b = cfg.border
-        keep = (
-            (k[:, 0] >= b)
-            & (k[:, 0] <= w - 1 - b)
-            & (k[:, 1] >= b)
-            & (k[:, 1] <= h - 1 - b)
-        )
-        return k[keep], d[keep], s[keep]
-
-    # ------------------------------------------------------------- matching --
-
-    def _match(self, k0, d0, k1, d1, size) -> np.ndarray:
-        """LightGlue. Returns for each keypoint of image 0 the index of its
-        match in image 1, or -1."""
-        if k0.shape[0] == 0 or k1.shape[0] == 0:
-            return np.full(k0.shape[0], -1, dtype=np.int64)
-        out = self.matcher(
-            {
-                "image0": {"keypoints": k0[None], "descriptors": d0[None], "image_size": size},
-                "image1": {"keypoints": k1[None], "descriptors": d1[None], "image_size": size},
-            }
-        )
-        return out["matches0"][0].detach().cpu().numpy().astype(np.int64)
-
-    # ---------------------------------------------------------------- frame --
 
     @torch.inference_mode()
     def process(self, gray: np.ndarray) -> PointObservations:
@@ -168,9 +71,8 @@ class LearnedFrontend:
         cfg = self.cfg
         image = torch.from_numpy(gray.astype(np.float32) / 255.0)[None, None].to(self.device)
         h, w = gray.shape[:2]
-        size = torch.tensor([[w, h]], device=self.device, dtype=torch.float32)
 
-        k0, d0, s0 = self._detect(image)
+        k0, d0, s0 = self.backend.detect(image)
         k0_np = k0.detach().cpu().numpy().astype(np.float64)
         n0 = k0.shape[0]
 
@@ -179,22 +81,22 @@ class LearnedFrontend:
 
         # --- temporal tracking ---------------------------------------------
         num_matched = num_tracked = 0
-        magsac_used = False
+        verified = False
         if self._prev is not None and n0 > 0 and len(self._prev.ids) > 0:
-            m = self._match(self._prev.kpts, self._prev.desc, k0, d0, size)
+            m, score = self.backend.match(self._prev.kpts, self._prev.desc, k0, d0, (w, h))
             pi = np.nonzero(m >= 0)[0]
             ci = m[pi]
+            # one track per detection: keep the most confident match
+            if ci.size > 0:
+                order = np.argsort(-score[pi], kind="stable")
+                _, first = np.unique(ci[order], return_index=True)
+                sel = order[np.sort(first)]
+                pi, ci = pi[sel], ci[sel]
             num_matched = int(pi.size)
             if pi.size > 0:
-                inl, magsac_used = magsac_inliers(
-                    self._prev.kpts_np[pi],
-                    k0_np[ci],
-                    self.calib.camera_matrix,
-                    cfg.magsac_px_threshold,
-                    cfg.magsac_confidence,
-                    cfg.magsac_max_iters,
-                    cfg.magsac_min_matches,
-                )
+                inl, verified = verify_matches(
+                    self._prev.kpts_np[pi], k0_np[ci], self.calib.camera_matrix, (w, h),
+                    cfg.ransac, score[pi])
                 ids0[ci[inl]] = self._prev.ids[pi[inl]]
                 ages0[ci[inl]] = self._prev.ages[pi[inl]]
                 num_tracked = int(inl.sum())
@@ -202,8 +104,7 @@ class LearnedFrontend:
         # --- start new tracks in empty grid cells ---------------------------
         max_new = None if cfg.max_tracks <= 0 else cfg.max_tracks - num_tracked
         new = start_tracks_in_empty_cells(
-            k0_np, s0.detach().cpu().numpy(), ids0 >= 0, w, cfg.grid_size, max_new
-        )
+            k0_np, s0.detach().cpu().numpy(), ids0 >= 0, w, cfg.grid_size, max_new)
         ids0[new] = np.arange(self._next_id, self._next_id + new.size)
         self._next_id += int(new.size)
 
@@ -226,5 +127,5 @@ class LearnedFrontend:
             num_matched=num_matched,
             num_tracked=num_tracked,
             num_new=int(new.size),
-            magsac_used=magsac_used,
+            magsac_used=verified,
         )

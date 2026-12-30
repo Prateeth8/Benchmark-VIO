@@ -4,8 +4,9 @@
 // the point / line feature topics of the two tracker nodes, it reads
 //   * the IMU samples of an ASL folder (imu0/data.csv:
 //     timestamp [ns], gyro xyz [rad/s], accel xyz [m/s^2]) and
-//   * a feature file written by the Kosha front end (kosha_plvio/features_io.py):
-//     points from DISK + LightGlue + MAGSAC++, lines from LSD + LBD,
+//   * a feature file written by the Kosha front end (kosha_plvio/extract.py):
+//     points from a learned front end (XFeat, ALIKED or Efficient LoFTR with
+//     SupeRANSAC), lines from LSD + LBD,
 // and feeds them to Estimator::processIMU / Estimator::processImage exactly as
 // the node does. The pose after every image is written to a CSV file.
 //
@@ -290,9 +291,9 @@ int main(int argc, char **argv)
 
     std::fprintf(stderr,
                  "[plvio] config %s\n[plvio] %zu IMU samples, acc_n %g gyr_n %g acc_w %g gyr_w %g, "
-                 "g %g, lines %s\n",
+                 "g %g, lines %s, solver iterations %d, estimate_extrinsic %d\n",
                  opt.config.c_str(), imu.size(), ACC_N, GYR_N, ACC_W, GYR_W, G.z(),
-                 opt.use_lines ? "on" : "off");
+                 opt.use_lines ? "on" : "off", NUM_ITERATIONS, ESTIMATE_EXTRINSIC);
 
     // Times are passed to the estimator in seconds relative to `base_ns`
     // (one second before the first image), which keeps full precision.
@@ -309,6 +310,9 @@ int main(int argc, char **argv)
     int max_point_id = -1, max_line_id = -1;
     double total_ms = 0.0;
     bool initialized_once = false;
+    // camera pose in the IMU frame as last estimated (estimate_extrinsic: 1)
+    Eigen::Matrix3d last_ric = RIC[0];
+    Eigen::Vector3d last_tic = TIC[0];
 
     Frame frame;
     while (readFrame(features, frame))
@@ -411,7 +415,11 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "[plvio] initialized at frame %ld\n", frame.index);
         }
         if (tracking)
+        {
             ++tracking_frames;
+            last_ric = estimator.ric[0];
+            last_tic = estimator.tic[0];
+        }
 
         const Eigen::Vector3d P = estimator.Ps[WINDOW_SIZE];
         const Eigen::Quaterniond Q(estimator.Rs[WINDOW_SIZE]);
@@ -435,6 +443,24 @@ int main(int argc, char **argv)
     }
     std::fclose(out);
     std::cout.rdbuf(cout_buffer);
+
+    // Calibrated and last estimated camera pose in the IMU frame. They are
+    // equal when the extrinsics are fixed (estimate_extrinsic: 0).
+    {
+        const std::string ex_path = opt.output_dir + "/plvio_extrinsics.txt";
+        FILE *ex = std::fopen(ex_path.c_str(), "w");
+        if (ex)
+        {
+            const Eigen::Quaterniond q_cal(RIC[0]);
+            const Eigen::Quaterniond q_est(last_ric);
+            std::fprintf(ex, "# T_imu_cam0: name qx qy qz qw tx ty tz\n");
+            std::fprintf(ex, "calibrated %.12f %.12f %.12f %.12f %.9f %.9f %.9f\n", q_cal.x(), q_cal.y(),
+                         q_cal.z(), q_cal.w(), TIC[0].x(), TIC[0].y(), TIC[0].z());
+            std::fprintf(ex, "estimated %.12f %.12f %.12f %.12f %.9f %.9f %.9f\n", q_est.x(), q_est.y(),
+                         q_est.z(), q_est.w(), last_tic.x(), last_tic.y(), last_tic.z());
+            std::fclose(ex);
+        }
+    }
 
     if (dropped_points > 0 || dropped_lines > 0)
         std::fprintf(stderr,

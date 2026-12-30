@@ -18,7 +18,7 @@ class PointObservations:
     ages: np.ndarray  # (N,) int64 number of images the track has been seen in
     num_detected: int = 0
     num_matched: int = 0  # LightGlue matches to the previous image
-    num_tracked: int = 0  # of those, MAGSAC++ inliers
+    num_tracked: int = 0  # of those, inliers of the essential matrix
     num_new: int = 0
     magsac_used: bool = False
 
