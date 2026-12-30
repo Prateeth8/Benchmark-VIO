@@ -110,6 +110,8 @@ set(AIR_SLAM_CORE_SOURCES
   timer.cc
   debug.cc
   apps.cc
+  image_preprocess.cc
+  dense_stereo.cc
 )
 if(AIRSLAM_WITH_TENSORRT)
   list(APPEND AIR_SLAM_CORE_SOURCES super_point.cpp super_glue.cpp light_glue.cpp plnet.cpp)

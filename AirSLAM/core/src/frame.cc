@@ -296,6 +296,15 @@ void Frame::SetDepth(size_t idx, double depth){
   _depth[idx] = depth;
 }
 
+bool Frame::SetVirtualStereo(size_t idx, double depth){
+  if(idx >= _depth.size() || idx >= _u_right.size() || !(depth > 0)) return false;
+  const double u_right = _features(1, idx) - _camera->BF() / depth;
+  if(u_right <= 0) return false;
+  _u_right[idx] = u_right;
+  _depth[idx] = depth;
+  return true;
+}
+
 void Frame::SetTrackIds(std::vector<int>& track_ids){
   _track_ids = track_ids;
 }

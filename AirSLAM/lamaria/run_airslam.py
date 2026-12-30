@@ -60,6 +60,7 @@ from lamaria.evaluation import (  # noqa: E402
 from lamaria.plotting import plot_trajectories  # noqa: E402
 
 FRAME_LINE = re.compile(r"^i ====== (\d+)\s*$")
+FRAME_TIME_LINE = re.compile(r"^One Frame Processing Time: (\d+) ms")
 # printed for every frame by AirSLAM; kept in run.log only
 QUIET_LINES = ("One Frame Processing Time", "insert keyframe, id")
 
@@ -72,14 +73,19 @@ def parse_args() -> argparse.Namespace:
                    help="sequence folders under --data-root (default: R_01_easy)")
     g = p.add_argument_group("paths")
     g.add_argument("--data-root", default="/workspace/prateeth/lamaria/data/training")
-    g.add_argument("--output-root",
-                   default="/workspace/prateeth/lamaria/airslam-out/disk_lightglue")
+    g.add_argument("--pipeline-version", type=int, choices=[1, 2], default=2,
+                   help="1: DISK + LightGlue + MAGSAC++; 2 (default): 1 with image preprocessing, "
+                        "dense stereo, a bounded local map optimization and a speed limit. "
+                        "Selects the default of --config and of --output-root")
+    g.add_argument("--output-root", default=None,
+                   help="default: /workspace/prateeth/lamaria/airslam-out/version<n> "
+                        "(version 1: .../airslam-out/disk_lightglue)")
     g.add_argument("--run-name", default=None,
                    help="folder name of this run (default: date and time)")
     g.add_argument("--binary", default=str(AIRSLAM_ROOT / "build" / "airslam_vo"))
-    g.add_argument("--config",
-                   default=str(AIRSLAM_ROOT / "configs" / "visual_odometry" / "vo_lamaria_disk.yaml"),
-                   help="AirSLAM odometry config")
+    g.add_argument("--config", default=None,
+                   help="AirSLAM odometry config (default: configs/visual_odometry/vo_lamaria_disk.yaml "
+                        "for version 1, vo_lamaria_disk_v2.yaml for version 2)")
     g.add_argument("--dataset-path", default=None, help="ASL folder (single sequence)")
     g.add_argument("--calib", default=None, help="calibration.json (single sequence)")
     g.add_argument("--gt", default=None, help="ground-truth poses (single sequence)")
@@ -112,6 +118,12 @@ def parse_args() -> argparse.Namespace:
                    help="fail (exit code 1) if fewer than this fraction of the processed frames "
                         "was tracked against the map; used by the smoke test")
     args = p.parse_args()
+    if args.config is None:
+        name = "vo_lamaria_disk.yaml" if args.pipeline_version == 1 else "vo_lamaria_disk_v2.yaml"
+        args.config = str(AIRSLAM_ROOT / "configs" / "visual_odometry" / name)
+    if args.output_root is None:
+        folder = "disk_lightglue" if args.pipeline_version == 1 else f"version{args.pipeline_version}"
+        args.output_root = f"/workspace/prateeth/lamaria/airslam-out/{folder}"
     if (args.dataset_path or args.calib or args.gt) and len(args.tags) != 1:
         p.error("--dataset-path/--calib/--gt apply to a single sequence")
     if args.evaluate_only and not args.run_name:
@@ -239,6 +251,118 @@ def read_stage_ms(stage_times: Path) -> Dict[str, float]:
     return out
 
 
+# ------------------------------------------------------------------ timing --
+
+
+def read_keyframe_times(path: Path) -> Dict[str, np.ndarray]:
+    """keyframe_times.csv of AirSLAM -> one array per column."""
+    if not path.is_file():
+        return {}
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        return {}
+    return {k: np.asarray([float(r[k]) for r in rows]) for k in rows[0]}
+
+
+def read_frame_times(log_path: Path) -> np.ndarray:
+    """Milliseconds the main loop waited per image ("One Frame Processing
+    Time" in run.log): the pace of the whole pipeline, since the image queue
+    blocks when the threads behind it are busy."""
+    if not log_path.is_file():
+        return np.zeros(0)
+    out = []
+    with open(log_path, errors="replace") as f:
+        for line in f:
+            m = FRAME_TIME_LINE.match(line)
+            if m:
+                out.append(float(m.group(1)))
+    return np.asarray(out)
+
+
+def _quarters(values: np.ndarray) -> List[float]:
+    """Mean of each quarter of a series."""
+    if len(values) < 4:
+        return [float(np.mean(values))] * 4 if len(values) else [float("nan")] * 4
+    return [float(np.mean(part)) for part in np.array_split(values, 4)]
+
+
+def analyse_timing(out_dir: Path, row: Dict[str, object]) -> None:
+    """Does the cost per keyframe grow over the run? Prints the mean of each
+    quarter of the run, writes timing_report.txt and timing_plot.png."""
+    kf = read_keyframe_times(out_dir / "keyframe_times.csv")
+    frame_ms = read_frame_times(out_dir / "run.log")
+    if not kf:
+        print("no keyframe_times.csv: the timing of the optimization is not analysed")
+        return
+    n = len(kf["frame_id"])
+    lines = [f"local map optimization over the run ({n} keyframes), mean per quarter of the run:",
+             f"  {'':24s} {'q1':>9s} {'q2':>9s} {'q3':>9s} {'q4':>9s} {'q4/q1':>7s}"]
+    series = [
+        ("insert keyframe [ms]", "insert_ms"), ("local map opt. [ms]", "local_map_ms"),
+        ("  of it: solver [ms]", "solve_ms"), ("window keyframes", "window_frames"),
+        ("fixed keyframes", "fixed_frames"), ("map points", "points"),
+        ("mono observations", "mono_constraints"), ("stereo observations", "stereo_constraints"),
+    ]
+    for label, key in series:
+        q = _quarters(kf[key])
+        ratio = q[3] / q[0] if q[0] > 0 else float("nan")
+        lines.append(f"  {label:24s} " + " ".join(f"{v:9.1f}" for v in q) + f" {ratio:7.2f}")
+        if key in ("insert_ms", "solve_ms"):
+            row[f"{key}_q1"] = round(q[0], 2)
+            row[f"{key}_q4"] = round(q[3], 2)
+    if len(frame_ms) >= 8:
+        q = _quarters(frame_ms)
+        ratio = q[3] / q[0] if q[0] > 0 else float("nan")
+        lines.append(f"  {'per image, whole pipeline [ms]':24s}")
+        lines.append(f"  {'':24s} " + " ".join(f"{v:9.1f}" for v in q) + f" {ratio:7.2f}")
+        row["frame_ms_mean"] = round(float(np.mean(frame_ms)), 2)
+        row["fps"] = round(1000.0 / max(float(np.mean(frame_ms)), 1e-6), 2)
+        lines.append(f"  images per second over the run: {row['fps']}")
+    span = kf["time"][-1] - kf["time"][0]
+    if span > 0:
+        lines.append(f"  keyframes per second of data: {(n - 1) / span:.2f}; "
+                     f"IMU initialized from keyframe {int(np.argmax(kf['imu_initialized'] > 0)) if (kf['imu_initialized'] > 0).any() else -1}")
+    report = "\n".join(lines)
+    print(report)
+    (out_dir / "timing_report.txt").write_text(report + "\n")
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        fig, axes = plt.subplots(3, 1, figsize=(11, 10), dpi=130, facecolor="white")
+        x = np.arange(n)
+        axes[0].plot(x, kf["insert_ms"], lw=0.8, color="#257de0", label="insert keyframe")
+        axes[0].plot(x, kf["solve_ms"], lw=0.8, color="#f47230", label="solver of the local map optimization")
+        axes[0].set_ylabel("ms per keyframe")
+        axes[0].legend(frameon=False)
+        axes[1].plot(x, kf["mono_constraints"] + kf["stereo_constraints"], lw=0.8, color="#257de0",
+                     label="observations")
+        axes[1].plot(x, kf["points"], lw=0.8, color="#f47230", label="map points")
+        axes[1].set_ylabel("size of the optimization")
+        twin = axes[1].twinx()
+        twin.plot(x, kf["fixed_frames"], lw=0.8, color="#666666", label="fixed keyframes")
+        twin.set_ylabel("fixed keyframes", color="#666666")
+        axes[1].legend(frameon=False, loc="upper left")
+        axes[1].set_xlabel("keyframe")
+        if len(frame_ms) > 0:
+            k = max(1, len(frame_ms) // 200)
+            smooth = np.convolve(frame_ms, np.ones(k) / k, mode="valid")
+            axes[2].plot(np.arange(len(smooth)), smooth, lw=0.8, color="#257de0")
+        axes[2].set_ylabel("ms per image (whole pipeline)")
+        axes[2].set_xlabel("image")
+        for ax in axes:
+            ax.grid(True, color="#e6e6e6", lw=0.8)
+        fig.suptitle("Cost over the run", x=0.02, ha="left")
+        fig.tight_layout(rect=(0, 0, 1, 0.97))
+        fig.savefig(out_dir / "timing_plot.png")
+        plt.close(fig)
+    except Exception as exc:  # the plot is optional
+        print(f"timing_plot.png was not written: {exc}")
+
+
 # -------------------------------------------------------------- evaluation --
 
 
@@ -315,7 +439,8 @@ def process_sequence(args: argparse.Namespace, tag: str, run_name: str) -> Dict[
     out_dir = Path(args.output_root) / tag / run_name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    row: Dict[str, object] = {"sequence": tag, "run": run_name, "output": str(out_dir)}
+    row: Dict[str, object] = {"sequence": tag, "run": run_name, "output": str(out_dir),
+                              "pipeline_version": args.pipeline_version}
     print(f"\n=== {tag}\ndata: {dataset_path}\noutput folder: {out_dir}", flush=True)
 
     # --- calibration and configs -------------------------------------------
@@ -374,6 +499,13 @@ def process_sequence(args: argparse.Namespace, tag: str, run_name: str) -> Dict[
         mean_stereo = counters.get("keyframe_candidate_stereo_points", 0.0) / counters["keyframe_candidates"]
         row["stereo_points_per_keyframe"] = round(mean_stereo, 1)
         print(f"stereo points per keyframe candidate: {mean_stereo:.1f} (mean)")
+    if counters.get("dense_stereo_points") is not None and counters.get("keyframe_candidates"):
+        print(f"  of them from dense stereo: "
+              f"{counters['dense_stereo_points'] / counters['keyframe_candidates']:.1f} (mean)")
+    if counters.get("speed_limit_frames"):
+        row["speed_limit_frames"] = int(counters["speed_limit_frames"])
+        print(f"frames whose pose was rejected by the speed limit: {int(counters['speed_limit_frames'])}")
+    analyse_timing(out_dir, row)
     if stage_ms:
         normal = stage_ms.get("feature.frame_total.normal", float("nan"))
         key = stage_ms.get("feature.frame_total.keyframe", float("nan"))

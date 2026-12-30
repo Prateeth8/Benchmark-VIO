@@ -5,8 +5,10 @@
 #include "plnet.h"
 #include "feature_detector.h"
 #include "utils.h"
+#include "stage_times.h"
 #if AIRSLAM_WITH_KORNIA
 #include "kornia_frontend.h"
+#include "image_preprocess.h"
 #endif
 
 FeatureDetector::FeatureDetector(const PLNetConfig& plnet_config) : _plnet_config(plnet_config){
@@ -18,7 +20,10 @@ FeatureDetector::FeatureDetector(const PLNetConfig& plnet_config) : _plnet_confi
     _points_from_superpoint = false;
     _kornia = KorniaFrontend::Get(_plnet_config.kornia);
     std::cout << "Feature detector: DISK (kornia) on all frames, up to " << _plnet_config.kornia.max_keypoints
-              << " keypoints, points only" << std::endl;
+              << " keypoints, points only; preprocessing:" << (_plnet_config.kornia.clahe ? " CLAHE" : "")
+              << (_plnet_config.kornia.bilateral ? " bilateral" : "") << (_plnet_config.kornia.unsharp ? " unsharp" : "")
+              << ((_plnet_config.kornia.clahe || _plnet_config.kornia.bilateral || _plnet_config.kornia.unsharp) ? "" : " none")
+              << std::endl;
     return;
 #else
     std::cout << "Error: frontend.type = disk_lightglue, but this build has no kornia front end "
@@ -93,7 +98,17 @@ bool FeatureDetector::DetectKeyframeFeatures(cv::Mat& image, Eigen::Matrix<float
   bool good_infer = false;
 #if AIRSLAM_WITH_KORNIA
   if(_kornia){
-    good_infer = _kornia->Detect(image, features);
+    const KorniaFrontendConfig& kc = _plnet_config.kornia;
+    if(kc.clahe || kc.bilateral || kc.unsharp){
+      cv::Mat prepared;
+      {
+        ScopedStage stage("feature.preprocess");
+        prepared = PreprocessImage(image, kc);
+      }
+      good_infer = _kornia->Detect(prepared, features);
+    }else{
+      good_infer = _kornia->Detect(image, features);
+    }
     if(!good_infer){
       std::cout << "Failed when extracting point features !" << std::endl;
     }

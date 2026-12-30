@@ -31,6 +31,20 @@ MapBuilder::MapBuilder(VisualOdometryConfigs& configs, PublisherPtr publisher): 
   // the images are undistorted before the features are extracted
   _point_matcher->SetCameraMatrix(_camera->Fx(), _camera->Fy(), _camera->Cx(), _camera->Cy());
   _feature_detector = std::shared_ptr<FeatureDetector>(new FeatureDetector(configs.plnet_config));
+  const KorniaFrontendConfig& kornia_config = configs.plnet_config.kornia;
+  if(kornia_config.dense_stereo){
+    if(_camera->GeneralStereo()){
+      DenseStereo::Options options;
+      options.num_disparities = kornia_config.stereo_num_disparities;
+      options.block_size = kornia_config.stereo_block_size;
+      options.focal_scale = kornia_config.stereo_focal_scale;
+      options.min_disparity = kornia_config.stereo_min_disparity;
+      _dense_stereo = std::make_shared<DenseStereo>(_camera, options);
+      std::cout << "Stereo depth: LightGlue matches and dense stereo (SGBM)" << std::endl;
+    }else{
+      std::cout << "frontend.dense_stereo needs a general stereo pair (camera file: stereo_model 1); not used" << std::endl;
+    }
+  }
   _publisher = publisher ? publisher : std::make_shared<NullPublisher>();
   _map = std::shared_ptr<Map>(new Map(_configs.backend_optimization_config, _camera, _publisher));
 
@@ -93,6 +107,7 @@ void MapBuilder::ExtractFeatureThread(){
       GlobalStageTimes().Lap("feature.match_stereo", t);
       frame->AddLeftFeatures(left_features, left_lines);
       good_stereo_point = frame->AddRightFeatures(right_features, right_lines, stereo_matches);
+      good_stereo_point += AddDenseStereo(frame, image_left_rect, image_right_rect);
       frame_type = _init ? FrameType::KeyFrame : FrameType::InitializationFrame;
 
       frame->AddJunctions(junctions);
@@ -119,6 +134,7 @@ void MapBuilder::ExtractFeatureThread(){
           _feature_detector->Detect(image_right_rect, right_features);
           _point_matcher->MatchingPoints(left_features, right_features, stereo_matches, false);
           good_stereo_point = frame->AddRightFeatures(right_features, right_lines, stereo_matches);
+          good_stereo_point += AddDenseStereo(frame, image_left_rect, image_right_rect);
         }
 
         GlobalStageTimes().Count("keyframe_candidates");
@@ -511,6 +527,21 @@ int MapBuilder::FramePoseOptimization(FramePtr frame0, FramePtr frame1, std::vec
     }
   }
 
+  // keyframe.max_speed: a pose that is farther from the previous frame than the device can move in that time is
+  // not used, whichever way it was computed. The frame counts as lost and stays at the previous pose.
+  const double max_speed = _configs.keyframe_config.max_speed;
+  if(max_speed > 0 && _last_tracked_frame && _last_tracked_frame != frame1){
+    const double dt = frame1->GetTimestamp() - _last_tracked_frame->GetTimestamp();
+    const double distance = (frame1->GetPose().block<3, 1>(0, 3) - _last_tracked_frame->GetPose().block<3, 1>(0, 3)).norm();
+    if(dt > 0 && distance > max_speed * dt + 0.05){
+      GlobalStageTimes().Count("speed_limit_frames");
+      frame1->SetPose(_last_tracked_frame->GetPose());
+      frame1->SetVelocaity(Eigen::Vector3d::Zero());
+      frame1->SetPoseSource(PoseSource::Stationary);
+      return 0;
+    }
+  }
+
   return num_inliers;
 }
 
@@ -623,6 +654,8 @@ void MapBuilder::InsertKeyframe(FramePtr frame){
 }
 
 void MapBuilder::PublishFrame(FramePtr frame, cv::Mat& image, FrameType frame_type, std::vector<cv::DMatch>& matches){
+  // without a receiver (NullPublisher) nothing is drawn or copied
+  if(!_publisher->Active()) return;
 
   double timestamp = frame->GetTimestamp();
   const std::vector<cv::KeyPoint>& keypoints = frame->GetAllKeypoints();
@@ -692,6 +725,30 @@ void MapBuilder::SaveFrameTrajectory(const std::string& file_path){
     trajectory.emplace_back(record.time, pose);
   }
   SaveTumTrajectoryToFile(file_path, trajectory);
+}
+
+void MapBuilder::SaveKeyframeTimes(const std::string& file_path){
+  _map->SaveKeyframeTimings(file_path);
+}
+
+int MapBuilder::AddDenseStereo(FramePtr frame, const cv::Mat& image_left, const cv::Mat& image_right){
+  if(!_dense_stereo) return 0;
+  ScopedStage stage("feature.dense_stereo");
+  if(!_dense_stereo->Compute(image_left, image_right)) return 0;
+
+  int added = 0;
+  const size_t feature_num = frame->FeatureNum();
+  for(size_t i = 0; i < feature_num; i++){
+    if(frame->GetRightPosition(i) > 0) continue;  // has a depth from a LightGlue match
+    Eigen::Vector3d keypoint;
+    if(!frame->GetKeypointPosition(i, keypoint)) continue;
+    const Eigen::Vector2d pixel(keypoint(0), keypoint(1));
+    double depth = -1;
+    if(!_dense_stereo->Lookup(pixel, depth)) continue;
+    if(frame->SetVirtualStereo(i, depth)) added++;
+  }
+  GlobalStageTimes().Count("dense_stereo_points", added);
+  return added;
 }
 
 void MapBuilder::SaveStageTimes(const std::string& file_path){

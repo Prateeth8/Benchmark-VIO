@@ -15,8 +15,10 @@
 # Results: $OUTPUT_ROOT/<tag>/{smoke,small,full}_<time>/ and $OUTPUT_ROOT/summary_<run>.csv
 #
 # Environment variables:
+#   VERSION       pipeline version, default 2 (1: the first front end, without preprocessing and dense stereo)
 #   DATA_ROOT     default /workspace/prateeth/lamaria/data/training
-#   OUTPUT_ROOT   default /workspace/prateeth/lamaria/airslam-out/disk_lightglue
+#   OUTPUT_ROOT   default /workspace/prateeth/lamaria/airslam-out/version2
+#                 (version 1: /workspace/prateeth/lamaria/airslam-out/disk_lightglue)
 #   SMOKE_FRAMES  default 200;  SMALL_FRAMES  default 1000
 #   SEQUENCES     sequences of the full run, default "R_01_easy R_02_easy R_03_easy"
 #   EXTRA         more options for lamaria/run_airslam.py, e.g.
@@ -31,7 +33,12 @@ if [ -z "${VIRTUAL_ENV:-}" ] && [ -x "$REPO/.venv/bin/python" ]; then
 fi
 PYTHON="${PYTHON:-python}"
 DATA_ROOT="${DATA_ROOT:-/workspace/prateeth/lamaria/data/training}"
-OUTPUT_ROOT="${OUTPUT_ROOT:-/workspace/prateeth/lamaria/airslam-out/disk_lightglue}"
+VERSION="${VERSION:-2}"
+if [ "$VERSION" = 1 ]; then
+  OUTPUT_ROOT="${OUTPUT_ROOT:-/workspace/prateeth/lamaria/airslam-out/disk_lightglue}"
+else
+  OUTPUT_ROOT="${OUTPUT_ROOT:-/workspace/prateeth/lamaria/airslam-out/version$VERSION}"
+fi
 SMOKE_FRAMES="${SMOKE_FRAMES:-200}"
 SMALL_FRAMES="${SMALL_FRAMES:-1000}"
 read -r -a TAGS <<< "${SEQUENCES:-R_01_easy R_02_easy R_03_easy}"
@@ -45,7 +52,7 @@ stage() { echo; echo "################ $*"; }
 stop() { echo; echo "STOPPED: $*" >&2; exit 1; }
 run() {  # run <run name> <options and sequences of run_airslam.py>
   local name="$1"; shift
-  "$PYTHON" lamaria/run_airslam.py --data-root "$DATA_ROOT" --output-root "$OUTPUT_ROOT" \
+  "$PYTHON" lamaria/run_airslam.py --pipeline-version "$VERSION" --data-root "$DATA_ROOT" --output-root "$OUTPUT_ROOT" \
     --run-name "$name" "$@" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 }
 
@@ -64,13 +71,18 @@ if [ "$STAGE" = all ] || [ "$STAGE" = smoke ]; then
     || stop "the simple test failed (log: $OUT/run.log)"
   echo "=== outputs"
   for f in run.log camera.yaml vo_config.yaml trajectory_v0.txt frame_trajectory.txt stage_times.txt \
-           estimate.txt metrics.csv trajectory_plot.png; do
+           keyframe_times.csv timing_report.txt estimate.txt metrics.csv trajectory_plot.png; do
     [ -s "$OUT/$f" ] || stop "$OUT/$f is missing or empty"
   done
   grep -q "KorniaFrontend: DISK + LightGlue are loaded" "$OUT/run.log" \
     || stop "the run did not use the DISK + LightGlue front end"
   grep -q "outlier rejection MAGSAC++" "$OUT/run.log" || stop "the run did not use MAGSAC++"
   grep -q "^magsac_inliers " "$OUT/stage_times.txt" || stop "MAGSAC++ never ran on a frame"
+  if [ "$VERSION" != 1 ]; then
+    grep -q "preprocessing: CLAHE" "$OUT/run.log" || stop "the run did not use the image preprocessing"
+    grep -q "DenseStereo: rectified" "$OUT/run.log" || stop "dense stereo was not set up (see DenseStereo in run.log)"
+    grep -q "^dense_stereo_points " "$OUT/stage_times.txt" || stop "dense stereo never ran"
+  fi
   echo "simple test OK: $OUT"
 fi
 

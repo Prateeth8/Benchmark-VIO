@@ -30,6 +30,29 @@ struct KorniaFrontendConfig{
   double magsac_confidence = 0.999;
   int magsac_min_matches = 12;       // with fewer matches no model is estimated and all of them are kept
 
+  // Version 2: image preprocessing before DISK (image_preprocess.h), all off by default
+  int clahe = 0;                     // contrast-limited adaptive histogram equalization
+  double clahe_clip_limit = 2.0;
+  int clahe_grid = 8;                // tiles per image side
+  int bilateral = 0;                 // bilateral filter, strength from the noise estimated after CLAHE
+  double noise_sigma_min = 0.006;    // images with less noise (intensities in [0, 1]) are not filtered
+  int bilateral_kernel = 5;
+  double sigma_color_gain = 2.0;     // sigma_color = gain * estimated noise sigma
+  double sigma_color_max = 0.15;
+  double sigma_space = 1.5;
+  int unsharp = 0;                   // unsharp mask: image + amount * (image - gaussian_blur(image))
+  double unsharp_amount = 0.5;
+  double unsharp_sigma = 1.0;
+  int unsharp_kernel = 5;
+
+  // Version 2: dense stereo (dense_stereo.h) for the keypoints without a LightGlue stereo match. Needs a general
+  // stereo pair (camera file: stereo_model 1).
+  int dense_stereo = 0;
+  int stereo_num_disparities = 64;   // multiple of 16; nearest depth = focal * baseline / this
+  int stereo_block_size = 5;
+  double stereo_focal_scale = 1.25;  // rectified focal length / cam0 focal length
+  double stereo_min_disparity = 0.75;
+
   void Load(const YAML::Node& node){
     if(!node) return;
     const std::string type = node["type"] ? node["type"].as<std::string>() : "tensorrt";
@@ -52,6 +75,24 @@ struct KorniaFrontendConfig{
     if(node["magsac_px_threshold"]) magsac_px_threshold = node["magsac_px_threshold"].as<double>();
     if(node["magsac_confidence"]) magsac_confidence = node["magsac_confidence"].as<double>();
     if(node["magsac_min_matches"]) magsac_min_matches = node["magsac_min_matches"].as<int>();
+    if(node["clahe"]) clahe = node["clahe"].as<int>();
+    if(node["clahe_clip_limit"]) clahe_clip_limit = node["clahe_clip_limit"].as<double>();
+    if(node["clahe_grid"]) clahe_grid = node["clahe_grid"].as<int>();
+    if(node["bilateral"]) bilateral = node["bilateral"].as<int>();
+    if(node["noise_sigma_min"]) noise_sigma_min = node["noise_sigma_min"].as<double>();
+    if(node["bilateral_kernel"]) bilateral_kernel = node["bilateral_kernel"].as<int>();
+    if(node["sigma_color_gain"]) sigma_color_gain = node["sigma_color_gain"].as<double>();
+    if(node["sigma_color_max"]) sigma_color_max = node["sigma_color_max"].as<double>();
+    if(node["sigma_space"]) sigma_space = node["sigma_space"].as<double>();
+    if(node["unsharp"]) unsharp = node["unsharp"].as<int>();
+    if(node["unsharp_amount"]) unsharp_amount = node["unsharp_amount"].as<double>();
+    if(node["unsharp_sigma"]) unsharp_sigma = node["unsharp_sigma"].as<double>();
+    if(node["unsharp_kernel"]) unsharp_kernel = node["unsharp_kernel"].as<int>();
+    if(node["dense_stereo"]) dense_stereo = node["dense_stereo"].as<int>();
+    if(node["stereo_num_disparities"]) stereo_num_disparities = node["stereo_num_disparities"].as<int>();
+    if(node["stereo_block_size"]) stereo_block_size = node["stereo_block_size"].as<int>();
+    if(node["stereo_focal_scale"]) stereo_focal_scale = node["stereo_focal_scale"].as<double>();
+    if(node["stereo_min_disparity"]) stereo_min_disparity = node["stereo_min_disparity"].as<double>();
   }
 };
 
@@ -202,6 +243,7 @@ struct KeyframeConfig {
     lost_handling = keyframe_node["lost_handling"] ? keyframe_node["lost_handling"].as<int>() : 1;
     lost_motion_prior = keyframe_node["lost_motion_prior"] ? keyframe_node["lost_motion_prior"].as<int>() : 1;
     weak_retry = keyframe_node["weak_retry"] ? keyframe_node["weak_retry"].as<int>() : 1;
+    max_speed = keyframe_node["max_speed"] ? keyframe_node["max_speed"].as<double>() : 0.0;
   }
 
   int min_init_stereo_feature;
@@ -221,6 +263,9 @@ struct KeyframeConfig {
   int lost_motion_prior;
   // 1: a frame with at most min_num_match pose inliers is optimized again with the point thresholds of the backend
   int weak_retry;
+  // [m/s], 0: off. A frame whose pose is farther from the previous frame than this speed allows is treated as lost
+  // and keeps the previous pose: a wrong IMU prediction cannot carry the trajectory away.
+  double max_speed = 0.0;
 };
 
 struct OptimizationConfig{
@@ -234,6 +279,7 @@ struct OptimizationConfig{
     if(optimization_node["window"]) window = std::max(optimization_node["window"].as<int>(), 2);
     if(optimization_node["marginalization"]) marginalization = optimization_node["marginalization"].as<int>();
     if(optimization_node["imu_refine"]) imu_refine = optimization_node["imu_refine"].as<int>();
+    if(optimization_node["max_fixed_frames"]) max_fixed_frames = optimization_node["max_fixed_frames"].as<int>();
   }
 
   double mono_point;
@@ -249,6 +295,9 @@ struct OptimizationConfig{
   // With IMU. 1: gravity direction, biases and velocities are estimated again 5 s and 15 s after the initialization;
   // 2: followed by an optimization of all keyframes (blocks the tracking thread for up to about 0.7 s); 0: off
   int imu_refine = 1;
+  // Keyframes outside the window that see points of the window take part with fixed poses. -1: all of them
+  // (upstream), so the problem grows with the length of the tracks; n >= 0: the n that share most points.
+  int max_fixed_frames = -1;
 };
 
 struct RosPublisherConfig{

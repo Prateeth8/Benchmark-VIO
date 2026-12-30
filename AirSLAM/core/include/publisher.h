@@ -99,6 +99,9 @@ public:
 
   virtual void Clear() = 0;
   virtual void ShutDown() = 0;
+
+  // false: nobody receives the messages, they do not have to be built
+  virtual bool Active() const { return true; }
 };
 typedef std::shared_ptr<Publisher> PublisherPtr;
 
@@ -113,6 +116,7 @@ public:
   void PubRelocResults(RelocMessagePtr) override {}
   void Clear() override {}
   void ShutDown() override {}
+  bool Active() const override { return false; }
 };
 
 #endif  // PUBLISHER_H_

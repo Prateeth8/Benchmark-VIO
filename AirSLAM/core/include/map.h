@@ -97,6 +97,24 @@ public:
   // debug
   void CheckMap();
 
+  // Size and duration of the local map optimization of every keyframe, to see how the cost develops over a run:
+  // one row per keyframe in keyframe_times.csv.
+  struct KeyframeTiming{
+    int frame_id = 0;
+    double time = 0.0;
+    int keyframes_in_map = 0;
+    int window_frames = 0;      // keyframes with free poses
+    int fixed_frames = 0;       // keyframes that take part with fixed poses
+    int points = 0;
+    int mono_constraints = 0;
+    int stereo_constraints = 0;
+    int imu_initialized = 0;
+    double solve_ms = 0.0;      // the optimizer
+    double local_map_ms = 0.0;  // LocalMapOptimization in total
+    double insert_ms = 0.0;     // InsertKeyframe in total (with IMU initialization / refinement)
+  };
+  void SaveKeyframeTimings(const std::string& file_path) const;
+
 public:
   // tmp parameters
   std::vector<std::pair<FramePtr, int>> to_update_track_id;
@@ -144,6 +162,7 @@ private:
   std::map<int, FramePtr> _keyframes;
   std::vector<int> _keyframe_ids;
   PublisherPtr _publisher;
+  std::vector<KeyframeTiming> _keyframe_timings;
 
   // for imu
   bool _imu_init;

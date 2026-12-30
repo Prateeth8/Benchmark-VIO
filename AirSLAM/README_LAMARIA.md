@@ -22,9 +22,54 @@ frontend:
   type: disk_lightglue
 ```
 
-Nothing of this has been compiled or run yet on the machine it was written on (no compiler, no GPU). The first
-build and the first run happen on the pod; `scripts/setup_pod.sh` stops at the first error and keeps the log in
-`setup.log`.
+The code is written on a machine without a compiler and without a GPU; it is built and run on the pod only.
+`scripts/setup_pod.sh` stops at the first error and keeps the log in `setup.log`.
+
+## Versions
+
+| Version | Front end | Results (default output root) |
+|---|---|---|
+| 1 | DISK + LightGlue + MAGSAC++, stereo depth from LightGlue matches | `airslam-out/disk_lightglue` |
+| 2 (default) | version 1 + CLAHE, bilateral filter and unsharp mask before DISK + dense stereo (SGBM) for keypoints without a stereo match; local map optimization with a bounded number of fixed keyframes; speed limit on frame poses | `airslam-out/version2` |
+
+`VERSION=1 bash scripts/run_lamaria_tests.sh ...` or `--pipeline-version 1` runs version 1 with the same binary
+(`configs/visual_odometry/vo_lamaria_disk.yaml`; version 2 is `vo_lamaria_disk_v2.yaml`).
+
+Version 1 on the complete sequences: R_01_easy ATE rmse 0.63 m (0.38 % of the path); R_02_easy diverged (the
+estimate left the scene at hundreds of metres per second).
+
+### What version 2 changes
+
+- **Image preprocessing** (`core/src/image_preprocess.cc`), as in Basalt-VIO-Kosha version 2: CLAHE (clip limit 2,
+  8 x 8 tiles), a bilateral filter whose strength follows the noise estimated after CLAHE (skipped on clean images),
+  an unsharp mask (amount 0.5, sigma 1). DISK sees the result; the back end is unaffected.
+- **Dense stereo** (`core/src/dense_stereo.cc`, a port of `kosha_vio/stereo.py`): the strip both cameras see is
+  rectified and matched with OpenCV's semi-global block matching on every keyframe candidate. Keypoints that have
+  no LightGlue stereo match take their depth from the disparity map. Version 1 had a few dozen stereo points per
+  keyframe at best.
+- **Local map optimization.** Upstream adds every keyframe that sees a point of the 10-keyframe window to the
+  optimization with a fixed pose, without a limit, so the problem grows with the length of the tracks.
+  `optimization.backend.max_fixed_frames: 20` keeps the 20 that share most points. Two more costs that grew with the
+  number of keyframes are removed: the map messages for a publisher nobody listens to (they list every keyframe),
+  and the IMU initialization, which went over all keyframes since the start for as long as it did not succeed (now
+  at most 150).
+- **Speed limit.** `keyframe.max_speed: 10` [m/s]: a frame pose that is farther from the previous frame than that
+  is not used; the frame counts as lost and keeps the previous pose. This stops a wrong IMU prediction from carrying
+  the estimate away, as in R_02_easy. It does not repair the cause; `speed_limit_frames` in `stage_times.txt` and
+  the summary say how often it acted.
+- **Fix:** the keyframes from before the IMU initialization are erased from the map in a loop that ran over the
+  same container (undefined behaviour upstream); and they are now moved into the gravity-aligned world frame like
+  the others, so the first seconds of `frame_trajectory.txt` are in the same frame as the rest.
+
+Not ported from Basalt-VIO-Kosha version 2: the MixVPR keyframe initializer. It reports loop-closure candidates
+and does not change the trajectory there either.
+
+### Cost over a run
+
+Every run writes `keyframe_times.csv` (one row per keyframe: duration of the keyframe insertion, of the local map
+optimization and of its solver, and the number of window keyframes, fixed keyframes, map points and observations),
+`timing_report.txt` (the mean of each quarter of the run, and the ratio of the last to the first quarter) and
+`timing_plot.png`. A ratio near 1 means the cost does not grow with the number of frames.
 
 ## Setup on the pod
 
@@ -64,7 +109,7 @@ python lamaria/run_airslam.py -h
 Input: `<data-root>/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}`, default data root
 `/workspace/prateeth/lamaria/data/training` (the folders Basalt-VIO-Kosha uses).
 Output: `<output-root>/<tag>/<run-name>/`, default output root
-`/workspace/prateeth/lamaria/airslam-out/disk_lightglue`; the run name is the date and time unless `--run-name`
+`/workspace/prateeth/lamaria/airslam-out/version2`; the run name is the date and time unless `--run-name`
 is given, so nothing is overwritten.
 
 | File | Content |
@@ -75,6 +120,7 @@ is given, so nothing is overwritten.
 | `estimate.txt`, `estimate_keyframes.txt` | `timestamp[ns] tx ty tz qx qy qz qw`, world from IMU |
 | `trajectory_v0.txt`, `frame_trajectory.txt` | what AirSLAM wrote: cam0 in the world, TUM format, keyframes and all frames |
 | `stage_times.txt` | AirSLAM's time per stage and its counters (frames tracked / lost, LightGlue matches, MAGSAC++ inliers, stereo points) |
+| `keyframe_times.csv`, `timing_report.txt`, `timing_plot.png` | cost of the local map optimization over the run |
 | `camera.yaml`, `vo_config.yaml`, `run_config.json` | what the run used |
 | `run.log` | everything AirSLAM printed |
 
@@ -132,8 +178,6 @@ stored relative to its reference keyframe, so that it follows the keyframes afte
 - The thresholds in `vo_lamaria_disk.yaml` are first values: the EuRoC ones with the match counts scaled to 1024
   keypoints. Whether 20 stereo points are reached at the start of each sequence is the first thing the simple test
   shows (`Not enough stereo points to initialize!` in `run.log` otherwise).
-- Stereo points come from LightGlue matches only. Basalt-VIO-Kosha later added dense stereo (SGBM) for more of them;
-  that is not here.
 - The IMU samples are used raw, with the noise model Basalt-VIO-Kosha calls `tuned` (`--imu-noise datasheet` for
   the values of the calibration file). Its `--imu-intrinsics` correction is not applied.
 - Map refinement (loop closing) and relocalization use a vocabulary trained on SuperPoint descriptors; they are not

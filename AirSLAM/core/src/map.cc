@@ -1,4 +1,7 @@
 #include <cmath> 
+#include <chrono>
+#include <fstream>
+#include <iomanip>
 #include <math.h>
 #include <limits>
 #include <numeric>
@@ -30,6 +33,7 @@ Map::Map(OptimizationConfig& backend_optimization_config, CameraPtr camera, Publ
 }
 
 void Map::InsertKeyframe(FramePtr frame){
+  const StageTimes::Clock::time_point t_insert = StageTimes::Clock::now();
   // insert keyframe to map
   int frame_id = frame->GetFrameId();
   _keyframes[frame_id] = frame;
@@ -132,6 +136,23 @@ void Map::InsertKeyframe(FramePtr frame){
     }
   }
 
+  if(!_keyframe_timings.empty() && _keyframe_timings.back().frame_id == frame_id){
+    _keyframe_timings.back().insert_ms = 
+        std::chrono::duration<double, std::milli>(StageTimes::Clock::now() - t_insert).count();
+  }
+}
+
+void Map::SaveKeyframeTimings(const std::string& file_path) const{
+  std::ofstream out(file_path);
+  out << "frame_id,time,keyframes_in_map,window_frames,fixed_frames,points,mono_constraints,stereo_constraints,"
+      << "imu_initialized,solve_ms,local_map_ms,insert_ms\n";
+  out << std::fixed;
+  for(const KeyframeTiming& t : _keyframe_timings){
+    out << t.frame_id << ',' << std::setprecision(9) << t.time << ',' << t.keyframes_in_map << ',' << t.window_frames
+        << ',' << t.fixed_frames << ',' << t.points << ',' << t.mono_constraints << ',' << t.stereo_constraints << ','
+        << t.imu_initialized << ',' << std::setprecision(3) << t.solve_ms << ',' << t.local_map_ms << ','
+        << t.insert_ms << '\n';
+  }
 }
 
 void Map::CheckAndDeleteMappoint(MappointPtr mpt){
@@ -625,6 +646,7 @@ Eigen::Matrix<double, 6, 6> Map::PoseInformation(int frame_id, const MapOfPoses&
 }
 
 void Map::LocalMapOptimization(FramePtr new_frame, size_t window){
+  const StageTimes::Clock::time_point t_local_map = StageTimes::Clock::now();
   int new_frame_id = new_frame->GetFrameId();  
 
   MapOfPoses poses;
@@ -717,7 +739,9 @@ void Map::LocalMapOptimization(FramePtr new_frame, size_t window){
     }
   }
 
-  const size_t max_fixed_frame_num = SIZE_MAX;
+  // optimization.backend.max_fixed_frames: without a limit every keyframe that sees a point of the window is added
+  const int fixed_frame_limit = _backend_optimization_config.max_fixed_frames;
+  const size_t max_fixed_frame_num = fixed_frame_limit >= 0 ? fixed_frame_num + static_cast<size_t>(fixed_frame_limit) : SIZE_MAX;
   if(fixed_frames.size() > 0 && max_fixed_frame_num > fixed_frame_num){
     std::set<std::pair<int, FramePtr>> ordered_fixed_frames;
     for(auto& kv : fixed_frames){
@@ -857,11 +881,23 @@ void Map::LocalMapOptimization(FramePtr new_frame, size_t window){
     motion_priors.push_back(c);
   }
 
+  KeyframeTiming timing;
+  timing.frame_id = new_frame_id;
+  timing.time = new_frame->GetTimestamp();
+  timing.keyframes_in_map = static_cast<int>(_keyframes.size());
+  timing.window_frames = static_cast<int>(neighbor_frames.size());
+  timing.fixed_frames = static_cast<int>(fixed_frame_num);
+  timing.points = static_cast<int>(points.size());
+  timing.mono_constraints = static_cast<int>(mono_point_constraints.size());
+  timing.stereo_constraints = static_cast<int>(stereo_point_constraints.size());
+  timing.imu_initialized = IMUInit() ? 1 : 0;
   {
     ScopedStage stage("mapping.local_ba_solve");
+    const StageTimes::Clock::time_point t_solve = StageTimes::Clock::now();
     LocalmapOptimization(poses, points, lines, velocities, biases, camera_list, mono_point_constraints, 
         stereo_point_constraints, mono_line_constraints, stereo_line_constraints, imu_constraints, Rwg, _backend_optimization_config,
         motion_priors.empty() ? nullptr : &motion_priors, state_prior.get());
+    timing.solve_ms = std::chrono::duration<double, std::milli>(StageTimes::Clock::now() - t_solve).count();
   }
 
   // erase point outliers
@@ -965,7 +1001,11 @@ void Map::LocalMapOptimization(FramePtr new_frame, size_t window){
     // mapline_message->lines.push_back(endpoints); 
   }
 
-  if(!_camera->UseIMU() || IMUInit()){
+  timing.local_map_ms = std::chrono::duration<double, std::milli>(StageTimes::Clock::now() - t_local_map).count();
+  _keyframe_timings.push_back(timing);
+
+  // without a receiver (NullPublisher) the messages, which list every keyframe, are not built
+  if(_publisher && _publisher->Active() && (!_camera->UseIMU() || IMUInit())){
     ScopedStage stage("mapping.publish");
     if(_published_world_frame_id != _world_frame_id){
       // first message, or all points were rotated
@@ -1177,10 +1217,15 @@ bool Map::InitializeIMU(FramePtr frame){
   FramePtr last_frame = frame->PreviousFrame();
   std::vector<FramePtr> frame_list;
   frame_list.push_back(frame);
-  while(last_frame && last_frame->GetTimestamp() >= imu_init_frame->GetTimestamp()){
+  // At most kMaxInitFrames keyframes: while the initialization does not succeed the list would grow with every
+  // keyframe, and each attempt optimizes over all of it.
+  const size_t kMaxInitFrames = 150;
+  while(last_frame && last_frame->GetTimestamp() >= imu_init_frame->GetTimestamp() && frame_list.size() < kMaxInitFrames){
     frame_list.push_back(last_frame);
     last_frame = last_frame->PreviousFrame();
   }
+  // the oldest keyframe of the list is the start of the initialization (it stays the same unless the list was cut)
+  if(frame_list.size() >= kMaxInitFrames) imu_init_frame = frame_list.back();
   if(frame_list.size() < 10) return false;
 
   for(size_t i = 0; i < frame_list.size()-1; i++){
@@ -1287,11 +1332,18 @@ bool Map::InitializeIMU(FramePtr frame){
 
   // 2. Delete keyframes before imu_init_frame and related mappoints
   int init_frame_id = imu_init_frame->GetFrameId();
+  // they leave the map, but the poses of the frames tracked against them (MapBuilder::SaveFrameTrajectory) still
+  // refer to them: they are moved into the new world frame below
+  std::vector<FramePtr> deleted_keyframes;
   for(auto& kv : _keyframes){
     FramePtr kf = kv.second;
     if(kf->GetFrameId() < init_frame_id){
-      DeleteKeyframe(kf);
+      deleted_keyframes.push_back(kf);
     }
+  }
+  // in a second loop: DeleteKeyframe erases from _keyframes
+  for(FramePtr& kf : deleted_keyframes){
+    DeleteKeyframe(kf);
   }
 
   // 3. Rotate all keyframes, mappoints and maplines into new coordinate
@@ -1304,6 +1356,9 @@ bool Map::InitializeIMU(FramePtr frame){
     FramePtr kf = kv.second;
     kf->SetIMUPose(Tgw*kf->IMUPose());
     kf->SetVelocaity((Rgw*kf->GetVelocity()));
+  }
+  for(FramePtr& kf : deleted_keyframes){
+    kf->SetIMUPose(Tgw*kf->IMUPose());
   }
   for(auto& kv : _mappoints){
     MappointPtr mpt = kv.second;

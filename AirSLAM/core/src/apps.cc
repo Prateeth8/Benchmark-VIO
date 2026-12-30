@@ -94,6 +94,7 @@ int FinishMapping(MapBuilder& map_builder, const std::string& saving_dir){
   }
   map_builder.SaveTrajectory(ConcatenateFolderAndFileName(saving_dir, "trajectory_v0.txt"));
   map_builder.SaveFrameTrajectory(ConcatenateFolderAndFileName(saving_dir, "frame_trajectory.txt"));
+  map_builder.SaveKeyframeTimes(ConcatenateFolderAndFileName(saving_dir, "keyframe_times.csv"));
   map_builder.SaveStageTimes(ConcatenateFolderAndFileName(saving_dir, "stage_times.txt"));
   map_builder.SaveMap(saving_dir);
   return 0;

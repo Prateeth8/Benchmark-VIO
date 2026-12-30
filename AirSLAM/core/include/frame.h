@@ -78,6 +78,9 @@ public:
   double GetDepth(size_t idx);
   std::vector<double>& GetAllDepth();
   void SetDepth(size_t idx, double depth);
+  // Gives the keypoint a stereo depth [m, along the optical axis] from another source than a stereo match (dense
+  // stereo): stored as the position in a rectified right image, u - BF / depth. false: that position is not valid.
+  bool SetVirtualStereo(size_t idx, double depth);
 
   void SetTrackIds(std::vector<int>& track_ids);
   std::vector<int>& GetAllTrackIds();

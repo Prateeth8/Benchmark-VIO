@@ -19,6 +19,7 @@
 #include "point_matcher.h"
 #include "line_processor.h"
 #include "feature_detector.h"
+#include "dense_stereo.h"
 #include "map.h"
 #include "publisher.h"
 #include "g2o_optimization/types.h"
@@ -91,6 +92,11 @@ public:
   // to its reference keyframe, so the file follows the keyframe poses as they are after the last optimization.
   // Call it after Stop().
   void SaveFrameTrajectory(const std::string& file_path);
+  // size and duration of the local map optimization of every keyframe (Map::KeyframeTiming)
+  void SaveKeyframeTimes(const std::string& file_path);
+  // Dense stereo (frontend.dense_stereo): depth for the keypoints of the frame that have none from a stereo match.
+  // Returns the number of keypoints that got one.
+  int AddDenseStereo(FramePtr frame, const cv::Mat& image_left, const cv::Mat& image_right);
   // per-stage timing summary (stage_times.h) of everything run so far
   void SaveStageTimes(const std::string& file_path);
   void SaveMap(const std::string& map_root);
@@ -143,6 +149,7 @@ private:
   CameraPtr _camera;
   PointMatcherPtr _point_matcher;
   FeatureDetectorPtr _feature_detector;
+  DenseStereoPtr _dense_stereo;   // feature thread
   PublisherPtr _publisher;
   MapPtr _map;
 };

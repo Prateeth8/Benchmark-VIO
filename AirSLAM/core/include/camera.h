@@ -60,6 +60,10 @@ public:
   // the point would have in a rectified right image, u_left - BF() / depth, with BF() = fx * baseline. The map and
   // the optimization then work as with a rectified pair.
   bool GeneralStereo() const { return _general_stereo; }
+  // of a general stereo pair: x_cam0 = StereoRotation() * x_cam1 + StereoTranslation()
+  const Eigen::Matrix3d& StereoRotation() const { return _R01; }
+  const Eigen::Vector3d& StereoTranslation() const { return _t01; }
+  const Eigen::Matrix3d& RightCameraMatrix() const { return _K1; }
   // keypoints in pixels of the left and of the right image; depth along the optical axis of the left camera.
   // false: the two rays do not meet, or the depth is outside [depth_lower_thr, depth_upper_thr]
   bool TriangulateGeneralStereo(const Eigen::Vector2d& keypoint_left, const Eigen::Vector2d& keypoint_right, 
@@ -170,6 +174,7 @@ private:
   // general stereo pair, used while frames are built (not saved with the map)
   bool _general_stereo = false;
   double _stereo_epipolar_thr = 0.005;  // |b0' E b1| on unit bearings, as in Basalt
+  Eigen::Matrix3d _K1 = Eigen::Matrix3d::Identity();
   Eigen::Matrix3d _K1_inv = Eigen::Matrix3d::Identity();
   Eigen::Matrix3d _R01 = Eigen::Matrix3d::Identity();  // x_cam0 = _R01 * x_cam1 + _t01
   Eigen::Vector3d _t01 = Eigen::Vector3d::Zero();

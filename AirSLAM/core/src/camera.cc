@@ -66,6 +66,7 @@ Camera::Camera(const std::string& camera_file){
       }
       Eigen::Matrix3d K1_eigen;
       cv::cv2eigen(K1, K1_eigen);
+      _K1 = K1_eigen;
       _K1_inv = K1_eigen.inverse();
       const Eigen::Vector3d e = _t01 / baseline;
       Eigen::Matrix3d e_hat;
@@ -177,6 +178,7 @@ Camera& Camera::operator=(const Camera& camera){
 
   _general_stereo = camera._general_stereo;
   _stereo_epipolar_thr = camera._stereo_epipolar_thr;
+  _K1 = camera._K1;
   _K1_inv = camera._K1_inv;
   _R01 = camera._R01;
   _t01 = camera._t01;
