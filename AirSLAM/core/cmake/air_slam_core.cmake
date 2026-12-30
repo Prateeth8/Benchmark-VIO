@@ -48,6 +48,17 @@ find_package(yaml-cpp REQUIRED)
 find_package(Boost REQUIRED COMPONENTS serialization)
 find_package(G2O REQUIRED)
 list(FILTER G2O_LIBRARIES EXCLUDE REGEX "NOTFOUND")   # optional g2o libraries that are not installed
+# g2o headers include <ceres/internal/fixed_array.h>: the copy g2o installs with its own headers, or else the one
+# of the Ceres package (libceres-dev)
+find_path(AIRSLAM_CERES_INCLUDE_DIR ceres/internal/fixed_array.h
+  HINTS ${G2O_INCLUDE_DIR}/g2o/EXTERNAL ${G2O_INCLUDE_DIR}/EXTERNAL ${G2O_INCLUDE_DIR}
+        /usr/local/include/g2o/EXTERNAL /usr/include/g2o/EXTERNAL)
+if(AIRSLAM_CERES_INCLUDE_DIR)
+  message(STATUS "ceres headers for g2o: ${AIRSLAM_CERES_INCLUDE_DIR}")
+else()
+  set(AIRSLAM_CERES_INCLUDE_DIR "")
+  message(WARNING "ceres/internal/fixed_array.h was not found; if g2o headers ask for it, install libceres-dev")
+endif()
 find_package(Gflags REQUIRED)
 find_package(Glog REQUIRED)
 
@@ -64,6 +75,7 @@ set(AIR_SLAM_CORE_INCLUDE_DIRS
   ${YAML_CPP_INCLUDE_DIR}
   ${Boost_INCLUDE_DIRS}
   ${G2O_INCLUDE_DIR}
+  ${AIRSLAM_CERES_INCLUDE_DIR}
   ${GFLAGS_INCLUDE_DIRS}
   ${GLOG_INCLUDE_DIRS}
 )

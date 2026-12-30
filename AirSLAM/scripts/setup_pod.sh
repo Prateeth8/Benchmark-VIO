@@ -45,7 +45,7 @@ $SUDO apt-get update
 $SUDO apt-get install -y --no-install-recommends \
   ca-certificates git wget build-essential cmake pkg-config \
   libopencv-dev libeigen3-dev libyaml-cpp-dev libboost-serialization-dev \
-  libgoogle-glog-dev libgflags-dev libsuitesparse-dev
+  libgoogle-glog-dev libgflags-dev libsuitesparse-dev libceres-dev
 # headers and venv module of the interpreter in use (it may not be the
 # distribution's default Python)
 $SUDO apt-get install -y --no-install-recommends "python${PYV}-dev" "python${PYV}-venv" \
