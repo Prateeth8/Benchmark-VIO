@@ -90,8 +90,31 @@ if ! python -c "import pysuperansac" 2>/dev/null; then
     rm -rf "$SUPERANSAC_SRC" "$SRC/superansac"
     git clone --recursive https://github.com/danini/superansac.git "$SUPERANSAC_SRC"
   fi
+  PY="$VENV/bin/python"
+  SITE="$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
   # lets its CMake find the pybind11 of this environment, if it looks for one
-  pybind11_DIR="$(python -m pybind11 --cmakedir)" python -m pip install "$SUPERANSAC_SRC"
+  pybind11_DIR="$("$PY" -m pybind11 --cmakedir)" "$PY" -m pip install "$SUPERANSAC_SRC" \
+    || echo "pip install of SupeRANSAC failed; building it with CMake instead"
+  if ! "$PY" -c "import pysuperansac" 2>/dev/null; then
+    # Seen on the pod: the wheel builds and installs, but the module in it is
+    # not importable by this Python (its CMake picked another interpreter).
+    # Build it directly, with this interpreter stated, into site-packages.
+    echo "pysuperansac does not import after pip install; files it installed:"
+    ls -la "$SITE" | grep -i superansac || echo "  (none)"
+    "$PY" -m pip uninstall -y pysuperansac >/dev/null 2>&1 || true
+    rm -f "$SITE"/pysuperansac*.so "$SITE"/libsuperansac_core*
+    SUPERANSAC_BUILD="$(dirname "$REPO")/superansac-build"
+    rm -rf "$SUPERANSAC_BUILD"
+    cmake -S "$SUPERANSAC_SRC" -B "$SUPERANSAC_BUILD" -DCMAKE_BUILD_TYPE=Release \
+      -DPython_EXECUTABLE="$PY" -DPython3_EXECUTABLE="$PY" -DPYTHON_EXECUTABLE="$PY" \
+      -DPython_FIND_VIRTUALENV=ONLY -DPython3_FIND_VIRTUALENV=ONLY \
+      -Dpybind11_DIR="$("$PY" -m pybind11 --cmakedir)" \
+      -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$SITE"
+    cmake --build "$SUPERANSAC_BUILD" -j"$JOBS"
+    echo "files built into $SITE:"
+    ls -la "$SITE" | grep -i superansac || echo "  (none)"
+    "$PY" -c "import pysuperansac; print('pysuperansac imports from', pysuperansac.__file__)"
+  fi
 fi
 
 python - <<'PYEOF'
