@@ -86,6 +86,11 @@ def load_raft(device, amp: bool):
     if not weights.is_file():
         raise FileNotFoundError(f"the RAFT checkpoint was not found at {weights}\n"
                                 "Fetch it with:  bash scripts/get_weights.sh")
+    import warnings
+
+    # the repository calls torch.cuda.amp.autocast and torch.meshgrid the old way: one warning per call otherwise
+    warnings.filterwarnings("ignore", category=FutureWarning, message=".*torch.cuda.amp.autocast.*")
+    warnings.filterwarnings("ignore", category=UserWarning, message=".*torch.meshgrid.*")
     core = str(repo / "core")
     if core not in sys.path:
         sys.path.insert(0, core)  # raft.py imports its siblings by bare name

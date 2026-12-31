@@ -121,6 +121,19 @@ def machine() -> dict:
         info["cpu_count"] = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         pass
+    # a pod sees the machine's cores but may use only its vCPU quota (cgroup)
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]
+        if quota != "max" and info["cpu_count"]:
+            info["cpu_count"] = max(1, min(info["cpu_count"], int(int(quota) / int(period))))
+    except (OSError, ValueError):
+        try:
+            quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+            period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+            if quota > 0 and period > 0 and info["cpu_count"]:
+                info["cpu_count"] = max(1, min(info["cpu_count"], int(quota / period)))
+        except (OSError, ValueError):
+            pass
     try:
         text = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
                               capture_output=True, text=True, timeout=5).stdout.strip()
