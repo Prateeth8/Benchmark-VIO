@@ -77,7 +77,8 @@ def parse_args() -> argparse.Namespace:
     g = p.add_argument_group("ground truth / evaluation (as in Basalt-VIO-Kosha)")
     g.add_argument("--gt", default=None, help="ground-truth trajectory (default: <sequence>/gt/pose_gt.txt)")
     g.add_argument("--gt-format", choices=["auto", "tum", "euroc"], default="auto")
-    g.add_argument("--gt-sensor", choices=["auto", "cam0", "imu"], default="auto")
+    g.add_argument("--gt-sensor", choices=["auto", "cam0", "imu", "marker"], default="auto",
+                   help="frame of the GT poses; marker: an unknown fixed rotation against the IMU, estimated from the data")
     g.add_argument("--align", choices=["se3", "sim3"], default="se3")
     g.add_argument("--gt-max-gap-ms", type=float, default=200.0)
     g.add_argument("--relative-interval-s", type=float, default=1.0)
@@ -163,7 +164,8 @@ def run_estimator(args, config: Path, frames_csv: Path, imu_csv: Path, out_dir: 
 def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) -> dict:
     """Compare estimate.txt with the ground truth (as run_vio.py of Basalt-VIO-Kosha):
     metrics.csv, trajectory_plot.png, trajectory_tum.txt."""
-    from kosha_openvins.evaluation import Trajectory, evaluate, load_trajectory, write_metrics_csv
+    from kosha_openvins.evaluation import (Trajectory, body_rotation_offset, evaluate, load_trajectory,
+                                           write_metrics_csv)
     from kosha_openvins.plotting import plot_trajectories
 
     est = load_trajectory(str(out_dir / "estimate.txt"), "tum")
@@ -187,15 +189,25 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
     T_i_c0 = rig.T_i_c(0) if rig is not None else None
 
     def run_eval(sensor: str):
+        T = T_i_c0 if sensor == "cam0" else None
+        if sensor == "marker":
+            # the frame of the ground truth is rotated against the IMU by an unknown fixed rotation
+            # (the motion-capture marker of TUM-VI): that rotation is taken from the data
+            T = body_rotation_offset(Trajectory(est.t_ns, est.pos, est.quat), gt, args.align,
+                                     int(args.gt_max_gap_ms * 1e6))
+            angle = np.degrees(np.arccos(np.clip((np.trace(T[:3, :3]) - 1.0) / 2.0, -1.0, 1.0)))
+            print(f"GT frame: motion-capture marker, rotated {angle:.2f} deg against the IMU frame "
+                  "(fixed rotation estimated from the data and removed; the lever arm is not)")
         return evaluate(
             Trajectory(est.t_ns, est.pos, est.quat), gt,
-            T_body_sensor=T_i_c0 if sensor == "cam0" else None,
+            T_body_sensor=T,
             align=args.align, max_gap_ns=int(args.gt_max_gap_ms * 1e6), delta_s=args.relative_interval_s,
         )
 
     gt_sensor = args.gt_sensor
     if gt_sensor == "auto" and rig is None:
-        gt_sensor = "imu"  # EuRoC, TUM-VI: the ground truth is the pose of the IMU (body) frame
+        # EuRoC: the ground truth is the pose of the IMU (body) frame; TUM-VI bags: of the motion-capture marker
+        gt_sensor = "marker" if args.dataset == "tumvi" else "imu"
     try:
         if gt_sensor == "auto":
             # cam0 and the IMU differ by a large fixed rotation, so the wrong

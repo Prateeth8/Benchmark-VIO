@@ -135,6 +135,28 @@ def umeyama(
     return scale, R, t
 
 
+def body_rotation_offset(est: Trajectory, gt: Trajectory, align: str = "se3",
+                         max_gap_ns: int = 200_000_000) -> np.ndarray:
+    """4x4 transform (rotation only) between the body frame of the estimate and
+    the body frame of the ground truth, for a ground truth given in a frame
+    whose rotation to the estimate's is not known (e.g. the motion-capture
+    marker frame of the TUM-VI bags). It is the mean of the rotation between
+    the two over all matched poses, after the trajectory alignment; use it as
+    `T_body_sensor` of `evaluate`. The lever arm between the frames is not
+    estimated."""
+    R_est = Rotation.from_quat(est.quat).as_matrix()
+    ig, p_e, R_e = interpolate_poses(est.t_ns, est.pos, R_est, gt.t_ns, max_gap_ns)
+    if len(ig) < 3:
+        raise ValueError(f"only {len(ig)} GT poses overlap the estimate in time; check that both use the same clock")
+    _, R, _ = umeyama(p_e, gt.pos[ig], with_scale=(align == "sim3"))
+    R_g = Rotation.from_quat(gt.quat).as_matrix()[ig]
+    M = (np.transpose(R @ R_e, (0, 2, 1)) @ R_g).sum(axis=0)
+    U, _, Vt = np.linalg.svd(M)
+    T = np.eye(4)
+    T[:3, :3] = U @ np.diag([1.0, 1.0, float(np.linalg.det(U @ Vt))]) @ Vt
+    return T
+
+
 def _stats(err: np.ndarray) -> Dict[str, float]:
     if len(err) == 0:
         return {k: float("nan") for k in ("rmse", "mean", "median", "std", "min", "max")} | {"count": 0}

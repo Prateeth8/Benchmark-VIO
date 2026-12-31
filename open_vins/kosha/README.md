@@ -99,4 +99,7 @@ SEQUENCES="corridor1" bash scripts/run_benchmark.sh tumvi       # one sequence
 with the configuration OpenVINS ships for TUM-VI (`config/tum_vi`: fisheye cameras, stereo KLT, masks, its static
 initializer), unchanged except for the timing file of the run. The ground truth is the motion-capture topic of the
 bag; it exists only at the start and the end of a corridor sequence, where the device is in the motion-capture
-room, so the errors are over those parts (after one alignment of the whole trajectory).
+room, so the errors are over those parts (after one alignment of the whole trajectory). Its poses are those of the
+motion-capture marker, which is rotated against the IMU by a fixed rotation (about 84 degrees): that rotation is
+estimated from the data and removed before the rotation errors are computed (`--gt-sensor marker`, the default
+for TUM-VI). The lever arm between marker and IMU is not removed.
