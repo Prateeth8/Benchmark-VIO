@@ -117,10 +117,12 @@ def run_estimator(args, config: Path, frames_csv: Path, imu_csv: Path, out_dir: 
                                 errors="replace", bufsize=1)
         for line in proc.stdout:
             log.write(line)
+            log.flush()
             # OpenVINS prints several lines per image: the log has all, the terminal the runner's and the errors
             plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
             if "[kosha]" in plain or "ERROR" in plain.upper() or "[init]" in plain.lower() or shown < 60:
                 sys.stdout.write(line)
+                sys.stdout.flush()
                 shown += 1
             m = re.search(r"Initialized \((.*?)\) at image (\d+)", plain)
             if m and info["initialized_image"] is None:

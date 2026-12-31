@@ -149,6 +149,8 @@ int main(int argc, char **argv) {
   const std::string frames_path = argv[2];
   const std::string imu_path = argv[3];
   const std::string out_dir = argv[4];
+  // Line-buffered: the Python runner reads this through a pipe and must see every line as it is printed
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
 
   // Load the config, as ros1_serial_msckf.cpp
   auto parser = std::make_shared<ov_core::YamlParser>(config_path);
@@ -264,6 +266,10 @@ int main(int argc, char **argv) {
       sys->feed_measurement_camera(message);
       process_s += seconds_since(t_process);
       num_processed++;
+      if (!sys->initialized() && num_processed % 50 == 0) {
+        std::printf("[kosha]: image %zu / %zu, not initialized yet, %.1f images/s\n", index + 1, frames.size(),
+                    (double)num_processed / std::max(seconds_since(wall0), 1e-9));
+      }
 
       auto state = sys->get_state();
       if (!sys->initialized() || state->_timestamp != message.timestamp)
