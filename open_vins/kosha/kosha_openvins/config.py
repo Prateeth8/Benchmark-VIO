@@ -109,6 +109,27 @@ def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_camera
     return folder / "estimator_config.yaml"
 
 
+def copy_openvins_config(folder: Path, name: str, num_cameras: int, timing_path: Path, overrides: Dict[str, str],
+                         init: str = "openvins") -> Path:
+    """The configuration OpenVINS ships for a dataset (config/<name>: estimator and Kalibr files), unchanged
+    except for the timing file of the run, the number of cameras and the user's overrides."""
+    source = OPENVINS / "config" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in source.iterdir():
+        if path.is_file() and path.name != "estimator_config.yaml":
+            (folder / path.name).write_bytes(path.read_bytes())
+    template = (source / "estimator_config.yaml").read_text()
+    values = {"max_cameras": str(int(num_cameras)), "record_timing_information": "true",
+              "record_timing_filepath": f'"{timing_path}"'}
+    values.update(overrides)
+    if init == "standstill" and "init_max_features" not in overrides:
+        values["init_max_features"] = values.get("num_pts") or re.search(r"^num_pts:[ \t]*(\d+)", template, re.M).group(1)
+    text = set_keys(template, values)
+    text += f"\n# Written by kosha/run_openvins.py from {source}: max_cameras, record_timing_*; overrides: {overrides or 'none'}\n"
+    (folder / "estimator_config.yaml").write_text(text)
+    return folder / "estimator_config.yaml"
+
+
 def read_timing(path: Path) -> Dict[str, float]:
     """Mean time per image [ms] of every stage in OpenVINS's timing file
     (record_timing_information): tracking, propagation, msckf update,

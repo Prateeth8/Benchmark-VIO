@@ -3,6 +3,7 @@
 #
 #   bash scripts/run_benchmark.sh smoke      400 frames of R_01_easy; checks that every output is there
 #   bash scripts/run_benchmark.sh lamaria    R_01_easy and R_03_easy, complete, against the ground truth
+#   bash scripts/run_benchmark.sh euroc      EuRoC machine hall MH_01 ... MH_05 (unpacked from machine_hall.zip)
 #
 #   SEQUENCES="R_01_easy" bash scripts/run_benchmark.sh lamaria     chosen sequences
 #   EXTRA="--cameras 1" bash scripts/run_benchmark.sh lamaria       options of run_openvins.py
@@ -31,10 +32,11 @@ preflight() {
   mkdir -p "$OUTPUT_ROOT/$NAME/logs"
 }
 
+DATASET=lamaria
 run() {  # [run_openvins.py options]
-  local log="$OUTPUT_ROOT/$NAME/logs/lamaria_baseline.log"
-  echo "=== lamaria / OpenVINS baseline -> $OUTPUT_ROOT/$NAME/lamaria (log: $log)"
-  "$PYTHON" run_openvins.py ${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"} --run-name "$NAME" "$@" \
+  local log="$OUTPUT_ROOT/$NAME/logs/${DATASET}_baseline.log"
+  echo "=== $DATASET / OpenVINS baseline -> $OUTPUT_ROOT/$NAME/$DATASET (log: $log)"
+  "$PYTHON" run_openvins.py ${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"} --dataset "$DATASET" --run-name "$NAME" "$@" \
       ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$log"
   return "${PIPESTATUS[0]}"
 }
@@ -94,12 +96,13 @@ PYEOF
 
 case "$STAGE" in
   smoke) preflight; smoke ;;
-  lamaria)
+  lamaria|euroc)
+    DATASET="$STAGE"
     preflight
     status=0
     run || status=1
     echo
     "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
-    [ "$status" -eq 0 ] || fail "a sequence did not finish (log: $OUTPUT_ROOT/$NAME/logs/lamaria_baseline.log)" ;;
-  *) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    [ "$status" -eq 0 ] || fail "a sequence did not finish (log: $OUTPUT_ROOT/$NAME/logs/${DATASET}_baseline.log)" ;;
+  *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

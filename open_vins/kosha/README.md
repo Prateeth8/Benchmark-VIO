@@ -72,3 +72,17 @@ Also `config/` (the OpenVINS configuration of the run), `openvins.log`, `frames.
 
 `ov_data` of upstream (377 MB of ground-truth and simulation trajectories of other datasets) is not in this
 repository; the estimator does not read it.
+
+## EuRoC machine hall
+
+```bash
+bash scripts/run_benchmark.sh euroc                             # MH_01_easy ... MH_05_difficult
+SEQUENCES="MH_01_easy" bash scripts/run_benchmark.sh euroc      # one sequence
+```
+
+A sequence is unpacked from `$EUROC_ZIPS/machine_hall.zip` (default `/workspace/prateeth/Euroc-Mav-Hall`) when a
+run needs it, into `$DATA_CACHE/euroc/<sequence>` (default `/root/openvins/data`, the pod's local disk), and reused
+afterwards. It runs with the configuration OpenVINS ships for EuRoC (`config/euroc_mav`: stereo KLT, its static
+initializer, its calibration), unchanged except for the timing file of the run. The ground truth is
+`mav0/state_groundtruth_estimate0/data.csv` (pose of the IMU frame). The outputs are the same files, under
+`<run-name>/euroc/<sequence>/baseline/`.

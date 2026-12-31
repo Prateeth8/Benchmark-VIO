@@ -6,9 +6,14 @@ compare the trajectory with the ground truth.
     python run_openvins.py R_01_easy R_03_easy           several
     python run_openvins.py R_01_easy --max-frames 400    the first 400 frames
     python run_openvins.py R_01_easy --cameras 1         monocular
+    python run_openvins.py --dataset euroc               EuRoC machine hall, MH_01 ... MH_05
+    python run_openvins.py --dataset euroc MH_01_easy    one of them
 
     reads   $LAMARIA_ROOT/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}
             (default /workspace/prateeth/lamaria/data/training)
+    euroc:  $EUROC_ZIPS/machine_hall.zip (default /workspace/prateeth/Euroc-Mav-Hall); a sequence is unpacked
+            when a run needs it into $DATA_CACHE/euroc (default /root/openvins/data). It runs with the
+            configuration OpenVINS ships for EuRoC (config/euroc_mav), unchanged.
 
 OpenVINS (ov_core, ov_init, ov_msckf) is built without ROS and is not changed:
 its own KLT tracker, initializer and MSCKF run. kosha_serial_msckf feeds it
@@ -56,8 +61,9 @@ VARIANT = "baseline"
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="OpenVINS (unmodified) on LaMAria, with the outputs of the benchmark")
-    p.add_argument("tags", nargs="*", metavar="SEQUENCE", help=f"default: {' '.join(LAMARIA_SEQUENCES)}")
-    p.add_argument("--dataset", choices=["lamaria"], default="lamaria")
+    p.add_argument("tags", nargs="*", metavar="SEQUENCE",
+                   help=f"default: {' '.join(LAMARIA_SEQUENCES)} (lamaria), MH_01_easy ... MH_05_difficult (euroc)")
+    p.add_argument("--dataset", choices=["lamaria", "euroc"], default="lamaria")
     p.add_argument("--data-root", default=os.environ.get("LAMARIA_ROOT", DEFAULT_LAMARIA_ROOT))
     p.add_argument("--output-root", default=os.environ.get("OUTPUT_ROOT", DEFAULT_OUTPUT_ROOT))
     p.add_argument("--run-name", default=None,
@@ -89,7 +95,9 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--ov-set", action="append", default=[], metavar="KEY=VALUE",
                    help="set a key of estimator_config.yaml, e.g. --ov-set num_pts=300 (may be repeated)")
     args = p.parse_args()
-    args.tags = args.tags or list(LAMARIA_SEQUENCES)
+    if not args.tags:
+        from kosha_openvins import euroc
+        args.tags = list(LAMARIA_SEQUENCES) if args.dataset == "lamaria" else list(euroc.SEQUENCES)
     args.run_name = args.run_name or datetime.now().strftime("%Y%m%d_%H%M%S")
     args.command = " ".join(shlex.quote(a) for a in sys.argv)
     if args.gt and len(args.tags) > 1:
@@ -172,7 +180,7 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
                           title="Estimate (no ground truth for this sequence; world frame of the estimate)")
         return out
     gt = load_trajectory(str(gt_path), args.gt_format)
-    T_i_c0 = rig.T_i_c(0)
+    T_i_c0 = rig.T_i_c(0) if rig is not None else None
 
     def run_eval(sensor: str):
         return evaluate(
@@ -182,6 +190,8 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
         )
 
     gt_sensor = args.gt_sensor
+    if gt_sensor == "auto" and rig is None:
+        gt_sensor = "imu"  # EuRoC: the ground truth is the pose of the IMU (body) frame
     try:
         if gt_sensor == "auto":
             # cam0 and the IMU differ by a large fixed rotation, so the wrong
@@ -223,16 +233,22 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
     """One sequence. Returns False when OpenVINS did not finish it (what it wrote is still evaluated)."""
     from kosha_openvins import reports
     from kosha_openvins.calibration import imu_noise, load_rig
-    from kosha_openvins.config import LAMARIA_SETTINGS, read_timing, write_openvins_config
+    from kosha_openvins.config import LAMARIA_SETTINGS, copy_openvins_config, read_timing, write_openvins_config
     from kosha_openvins.dataset import EurocDataset
 
-    seq = Path(args.data_root) / tag
-    calib = seq / "calibration.json"
-    gt_path = Path(args.gt) if args.gt else (seq / "gt" / "pose_gt.txt")
+    if args.dataset == "euroc":
+        from kosha_openvins import euroc
+        seq = euroc.ensure(tag, args.max_frames)
+        calib = None  # the calibration is in OpenVINS's config/euroc_mav
+        gt_path = Path(args.gt) if args.gt else (seq / "mav0" / "state_groundtruth_estimate0" / "data.csv")
+    else:
+        seq = Path(args.data_root) / tag
+        calib = seq / "calibration.json"
+        gt_path = Path(args.gt) if args.gt else (seq / "gt" / "pose_gt.txt")
+        for path in (seq, calib):
+            if not path.exists():
+                raise FileNotFoundError(f"{path} does not exist")
     gt_path = gt_path if gt_path.is_file() else None
-    for path in (seq, calib):
-        if not path.exists():
-            raise FileNotFoundError(f"{path} does not exist")
     out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / VARIANT
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"dataset {args.dataset}, sequence {tag}, OpenVINS (unmodified, its own KLT tracker)")
@@ -249,15 +265,15 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
         raise SystemExit(f"{args.binary} does not exist. Build it once with:\n  bash {HERE / 'scripts' / 'setup_pod.sh'}")
 
     # --- data ---------------------------------------------------------------------
-    rig = load_rig(str(calib))
+    rig = load_rig(str(calib)) if calib else None
     dataset = EurocDataset(str(seq))
-    cameras = min(args.cameras, rig.num_cams, 2 if dataset.stereo else 1)
+    cameras = min(args.cameras, rig.num_cams if rig else 2, 2 if dataset.stereo else 1)
     num_frames = len(dataset) if args.max_frames <= 0 else min(len(dataset), args.max_frames)
     duration = (dataset.image_t_ns[num_frames - 1] - dataset.image_t_ns[0]) / 1e9
     imu_rate = (len(dataset.imu_t_ns) - 1) / max((dataset.imu_t_ns[-1] - dataset.imu_t_ns[0]) / 1e9, 1e-9)
     print(f"data: {dataset.root}, {num_frames} of {len(dataset)} frames ({duration:.1f} s), "
           f"IMU {imu_rate:.0f} Hz, cameras used: {cameras}")
-    for cam in range(cameras):
+    for cam in range(cameras if rig else 0):
         fx, fy, cx, cy = rig.K[cam]
         print(f"camera {cam}: pinhole {rig.size[cam][0]} x {rig.size[cam][1]}, "
               f"fx {fx:.2f} fy {fy:.2f} cx {cx:.2f} cy {cy:.2f}")
@@ -278,16 +294,20 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
             f.write(f"{int(t)}," + ",".join(repr(float(v)) for v in (*g, *a)) + "\n")
 
     # --- configuration ------------------------------------------------------------
-    noise = imu_noise(rig, args.imu_noise, args.imu_noise_scale)
-    config = write_openvins_config(out_dir / "config", rig, noise, cameras, round(imu_rate),
-                                   out_dir / "timing.txt", args.overrides, args.init)
-    print(f"OpenVINS configuration: {config} (config/tum_vi/estimator_config.yaml with: "
-          + ", ".join(f"{k}={v[0]}" for k, v in LAMARIA_SETTINGS.items())
-          + (", " + ", ".join(f"{k}={v}" for k, v in args.overrides.items()) if args.overrides else "")
-          + f"); start: {args.init}")
-    print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope {noise['gyro_noise']:.2e}, "
-          f"accelerometer {noise['accel_noise']:.2e}, bias random walks {noise['gyro_walk']:.2e} / "
-          f"{noise['accel_walk']:.2e}")
+    extra = (", " + ", ".join(f"{k}={v}" for k, v in args.overrides.items())) if args.overrides else ""
+    if rig is None:
+        config = copy_openvins_config(out_dir / "config", "euroc_mav", cameras, out_dir / "timing.txt",
+                                      args.overrides, args.init)
+        print(f"OpenVINS configuration: {config} (config/euroc_mav as OpenVINS ships it{extra}); start: {args.init}")
+    else:
+        noise = imu_noise(rig, args.imu_noise, args.imu_noise_scale)
+        config = write_openvins_config(out_dir / "config", rig, noise, cameras, round(imu_rate),
+                                       out_dir / "timing.txt", args.overrides, args.init)
+        print(f"OpenVINS configuration: {config} (config/tum_vi/estimator_config.yaml with: "
+              + ", ".join(f"{k}={v[0]}" for k, v in LAMARIA_SETTINGS.items()) + extra + f"); start: {args.init}")
+        print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope {noise['gyro_noise']:.2e}, "
+              f"accelerometer {noise['accel_noise']:.2e}, bias random walks {noise['gyro_walk']:.2e} / "
+              f"{noise['accel_walk']:.2e}")
 
     # --- estimator ----------------------------------------------------------------
     est = run_estimator(args, config, frames_csv, imu_csv, out_dir)
