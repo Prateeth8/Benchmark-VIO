@@ -12,6 +12,9 @@
  * As ROS1Visualizer: an image is dropped when it comes sooner than 1 / track_frequency after the last one; the
  * images wait in a queue and are processed once an IMU sample is newer than the image time (with the current
  * camera-IMU time offset); the masks of the config are used, else empty masks.
+ * The images are read from disk by background threads, a few frames ahead of the estimator (KOSHA_READ_AHEAD frames,
+ * default 24; 0 reads them in the main thread): a network volume is slow per file, not in parallel. What the estimator
+ * gets, and in which order, does not change.
  *
  * Output (the files the Python runner reads):
  *   estimate.txt        timestamp[ns] tx ty tz qx qy qz qw   world from IMU, one row per processed image
@@ -30,8 +33,10 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -209,7 +214,42 @@ int main(int argc, char **argv) {
 
   std::deque<std::pair<size_t, ov_core::CameraData>> camera_queue; // (image index, message)
   const double time_delta = 1.0 / params.track_frequency;
-  double last_camera_time = -1.0;
+
+  // As ROS1Visualizer: an image that comes sooner than 1 / track_frequency after the last used one is dropped.
+  // This depends on the image times only, so it is decided here and the dropped images are never read.
+  std::vector<char> keep(frames.size(), 1);
+  {
+    double last_camera_time = -1.0;
+    for (size_t j = 0; j < frames.size(); j++) {
+      const double timestamp = to_sec(frames[j].t_ns);
+      if (last_camera_time >= 0.0 && timestamp < last_camera_time + time_delta)
+        keep[j] = 0;
+      else
+        last_camera_time = timestamp;
+    }
+  }
+
+  // Background reading of the images, read_ahead used frames ahead of the estimator
+  size_t read_ahead = 24;
+  if (const char *env = std::getenv("KOSHA_READ_AHEAD"))
+    read_ahead = (size_t)std::max(0, std::atoi(env));
+  auto load_images = [&frames, num_cams](size_t j) {
+    std::vector<cv::Mat> images;
+    for (size_t c = 0; c < num_cams; c++)
+      images.push_back(cv::imread(frames[j].images[c], cv::IMREAD_GRAYSCALE));
+    return images;
+  };
+  std::deque<std::pair<size_t, std::future<std::vector<cv::Mat>>>> reading; // (image index, its images)
+  size_t next_to_read = 0;
+  auto fill_reading = [&]() {
+    while (read_ahead > 0 && reading.size() < read_ahead && next_to_read < frames.size()) {
+      const size_t j = next_to_read++;
+      if (keep[j])
+        reading.emplace_back(j, std::async(std::launch::async, load_images, j));
+    }
+  };
+  fill_reading();
+  std::printf("[kosha]: images are read %zu frames ahead by background threads\n", read_ahead);
   size_t next_frame = 0, num_dropped = 0, num_processed = 0, num_poses = 0;
   long init_image = -1;
   double load_s = 0.0, process_s = 0.0, distance = 0.0;
@@ -224,16 +264,23 @@ int main(int argc, char **argv) {
       const Frame &frame = frames[next_frame];
       const size_t index = next_frame++;
       const double timestamp = to_sec(frame.t_ns);
-      if (last_camera_time >= 0.0 && timestamp < last_camera_time + time_delta) {
+      if (!keep[index]) {
         num_dropped++; // as ROS1Visualizer: faster than track_frequency
         continue;
       }
-      last_camera_time = timestamp;
       const auto t_load = std::chrono::steady_clock::now();
+      std::vector<cv::Mat> loaded;
+      if (!reading.empty() && reading.front().first == index) {
+        loaded = reading.front().second.get();
+        reading.pop_front();
+        fill_reading();
+      } else {
+        loaded = load_images(index);
+      }
       ov_core::CameraData message;
       message.timestamp = timestamp;
       for (size_t c = 0; c < num_cams; c++) {
-        cv::Mat image = cv::imread(frame.images[c], cv::IMREAD_GRAYSCALE);
+        cv::Mat image = loaded[c];
         if (image.empty()) {
           std::printf("ERROR: cannot read the image %s\n", frame.images[c].c_str());
           return EXIT_FAILURE;
@@ -267,8 +314,9 @@ int main(int argc, char **argv) {
       process_s += seconds_since(t_process);
       num_processed++;
       if (!sys->initialized() && num_processed % 50 == 0) {
-        std::printf("[kosha]: image %zu / %zu, not initialized yet, %.1f images/s\n", index + 1, frames.size(),
-                    (double)num_processed / std::max(seconds_since(wall0), 1e-9));
+        std::printf("[kosha]: image %zu / %zu, not initialized yet, %.1f images/s (per image: reading %.0f ms, openvins %.0f ms)\n",
+                    index + 1, frames.size(), (double)num_processed / std::max(seconds_since(wall0), 1e-9),
+                    1e3 * load_s / (double)num_processed, 1e3 * process_s / (double)num_processed);
       }
 
       auto state = sys->get_state();
@@ -327,9 +375,10 @@ int main(int argc, char **argv) {
       last_pos = p;
       have_last_pos = true;
       num_poses++;
-      if (num_poses % 200 == 0) {
-        std::printf("[kosha]: image %zu / %zu, %zu poses, path %.1f m, %.1f images/s\n", index + 1, frames.size(), num_poses,
-                    distance, (double)num_processed / std::max(seconds_since(wall0), 1e-9));
+      if (num_poses % 100 == 0) {
+        std::printf("[kosha]: image %zu / %zu, %zu poses, path %.1f m, %.1f images/s (per image: reading %.0f ms, openvins %.0f ms)\n",
+                    index + 1, frames.size(), num_poses, distance, (double)num_processed / std::max(seconds_since(wall0), 1e-9),
+                    1e3 * load_s / (double)num_processed, 1e3 * process_s / (double)num_processed);
         std::fflush(stdout);
       }
     }
