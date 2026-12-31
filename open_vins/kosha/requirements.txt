@@ -1,0 +1,9 @@
+# Python dependencies of the OpenVINS baseline runner (no GPU, no torch: OpenVINS tracks with its own KLT).
+#
+#   python -m pip install -r requirements.txt
+
+numpy>=1.24
+scipy>=1.10                     # rotations for the trajectory evaluation
+opencv-python-headless>=4.8     # image reading in the dataset reader
+matplotlib>=3.7                 # trajectory and IMU bias plots
+psutil>=5.9                     # CPU utilization for the latency table

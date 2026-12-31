@@ -8,3 +8,6 @@ doxgen_generated
 *.swo
 doc
 .vscode
+build_kosha/
+setup.log
+__pycache__/

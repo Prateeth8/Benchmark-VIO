@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Run the unmodified OpenVINS estimator (the baseline) on a sequence and
+compare the trajectory with the ground truth.
+
+    python run_openvins.py R_01_easy                     one LaMAria sequence
+    python run_openvins.py R_01_easy R_03_easy           several
+    python run_openvins.py R_01_easy --max-frames 400    the first 400 frames
+    python run_openvins.py R_01_easy --cameras 1         monocular
+
+    reads   $LAMARIA_ROOT/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}
+            (default /workspace/prateeth/lamaria/data/training)
+
+OpenVINS (ov_core, ov_init, ov_msckf) is built without ROS and is not changed:
+its own KLT tracker, initializer and MSCKF run. kosha_serial_msckf feeds it
+the image files and the IMU the way its ROS serial node does from a bag.
+
+Results: <output-root>/<run-name>/<dataset>/<sequence>/baseline/  (the files of openvio/kosha)
+    metrics.csv              ATE, APE rotation, RTE, RRE (rmse/mean/median/std/min/max)
+    imu_report.csv           gyroscope / accelerometer bias over the run, and the online
+    imu_bias_plot.png        corrections: camera-IMU time offset, extrinsic rotation and translation
+    trajectory_plot.png      x-z, y-z, x-y and 3D: estimate vs ground truth
+    reconstruction.ply       features OpenVINS triangulated (active tracks, SLAM features), colored
+                             with the image intensity (world frame of the estimate)
+    latency.csv              ms per frame of every stage, its share, CPU cores in use
+    config/                  the OpenVINS configuration of the run (estimator + Kalibr files)
+    openvins.log, frames.csv, timing.txt   output of the estimator; state per image; its own stage times
+    estimate.txt, trajectory_tum.txt       poses (world_from_imu), time in ns / in s
+    run_info.json            options and the numbers printed at the end
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+OPENVINS = HERE.parent
+
+DEFAULT_LAMARIA_ROOT = "/workspace/prateeth/lamaria/data/training"
+DEFAULT_OUTPUT_ROOT = "/workspace/prateeth/benchmark-vio-out/openvins"
+LAMARIA_SEQUENCES = ["R_01_easy", "R_03_easy"]
+VARIANT = "baseline"
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="OpenVINS (unmodified) on LaMAria, with the outputs of the benchmark")
+    p.add_argument("tags", nargs="*", metavar="SEQUENCE", help=f"default: {' '.join(LAMARIA_SEQUENCES)}")
+    p.add_argument("--dataset", choices=["lamaria"], default="lamaria")
+    p.add_argument("--data-root", default=os.environ.get("LAMARIA_ROOT", DEFAULT_LAMARIA_ROOT))
+    p.add_argument("--output-root", default=os.environ.get("OUTPUT_ROOT", DEFAULT_OUTPUT_ROOT))
+    p.add_argument("--run-name", default=None,
+                   help="results go to <output-root>/<run-name>/<dataset>/<sequence>/baseline (default: date_time)")
+    p.add_argument("--max-frames", type=int, default=0, help="0 = all frames")
+
+    g = p.add_argument_group("ground truth / evaluation (as in Basalt-VIO-Kosha)")
+    g.add_argument("--gt", default=None, help="ground-truth trajectory (default: <sequence>/gt/pose_gt.txt)")
+    g.add_argument("--gt-format", choices=["auto", "tum", "euroc"], default="auto")
+    g.add_argument("--gt-sensor", choices=["auto", "cam0", "imu"], default="auto")
+    g.add_argument("--align", choices=["se3", "sim3"], default="se3")
+    g.add_argument("--gt-max-gap-ms", type=float, default=200.0)
+    g.add_argument("--relative-interval-s", type=float, default=1.0)
+
+    g = p.add_argument_group("OpenVINS")
+    g.add_argument("--binary", default=os.environ.get(
+        "OPENVINS_BIN", str(OPENVINS / "build_kosha" / "kosha_serial_msckf")), help="the runner executable")
+    g.add_argument("--cameras", type=int, choices=[1, 2], default=2,
+                   help="2: both cameras, each tracked on its own (binocular); 1: cam0 only")
+    g.add_argument("--imu-noise", choices=["openvins", "kosha", "datasheet"], default="openvins",
+                   help="openvins: the noise OpenVINS ships for a hand-held consumer IMU "
+                        "(config/tum_vi/kalibr_imu_chain.yaml); kosha: the model of Basalt-VIO-Kosha; "
+                        "datasheet: the densities of the calibration file")
+    g.add_argument("--imu-noise-scale", type=float, default=1.0)
+    g.add_argument("--ov-set", action="append", default=[], metavar="KEY=VALUE",
+                   help="set a key of estimator_config.yaml, e.g. --ov-set num_pts=300 (may be repeated)")
+    args = p.parse_args()
+    args.tags = args.tags or list(LAMARIA_SEQUENCES)
+    args.run_name = args.run_name or datetime.now().strftime("%Y%m%d_%H%M%S")
+    args.command = " ".join(shlex.quote(a) for a in sys.argv)
+    if args.gt and len(args.tags) > 1:
+        p.error("--gt applies to a single sequence")
+    args.overrides = {}
+    for item in args.ov_set:
+        key, sep, value = item.partition("=")
+        if not sep or not re.fullmatch(r"[a-z0-9_]+", key):
+            p.error(f"--ov-set {item!r}: expected KEY=VALUE")
+        args.overrides[key] = value
+    return args
+
+
+def run_estimator(args, config: Path, frames_csv: Path, imu_csv: Path, out_dir: Path) -> dict:
+    """Run kosha_serial_msckf; its output goes to the terminal and to openvins.log."""
+    from kosha_openvins.reports import ResourceMonitor, parse_stage_times
+
+    for stale in ("estimate.txt", "frames.csv", "reconstruction.ply", "timing.txt"):
+        if (out_dir / stale).exists():
+            (out_dir / stale).unlink()
+    cmd = [args.binary, str(config), str(frames_csv), str(imu_csv), str(out_dir)]
+    print("running: " + " ".join(shlex.quote(c) for c in cmd), flush=True)
+    info = {"command": cmd, "initialized_image": None, "stopped": None, "map_points": None, "summary": {}}
+    started = time.perf_counter()
+    monitor = ResourceMonitor(gpu=False)
+    shown = 0
+    with monitor, open(out_dir / "openvins.log", "w") as log:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                errors="replace", bufsize=1)
+        for line in proc.stdout:
+            log.write(line)
+            # OpenVINS prints several lines per image: the log has all, the terminal the runner's and the errors
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            if "[kosha]" in plain or "ERROR" in plain.upper() or "[init]" in plain.lower() or shown < 60:
+                sys.stdout.write(line)
+                shown += 1
+            m = re.search(r"Initialized \((.*?)\) at image (\d+)", plain)
+            if m and info["initialized_image"] is None:
+                info["initialized_image"] = int(m.group(2))
+            m = re.search(r"Odometry stopped at image (\d+): (.*)", plain)
+            if m:
+                info["stopped"] = {"image": int(m.group(1)), "reason": m.group(2).strip()}
+            m = re.search(r"Map: (\d+) points", plain)
+            if m:
+                info["map_points"] = int(m.group(1))
+            m = re.search(r"Run summary: (.*)", plain)
+            if m:
+                info["summary"] = dict(re.findall(r"(\w+)=([-+0-9.eE]+)", m.group(1)))
+        info["returncode"] = proc.wait()
+    info["wall_s"] = time.perf_counter() - started
+    info["utilization"] = monitor.summary()
+    info["stage_ms"] = parse_stage_times((out_dir / "openvins.log").read_text(errors="replace"))
+    sys.stdout.flush()
+    return info
+
+
+def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) -> dict:
+    """Compare estimate.txt with the ground truth (as run_vio.py of Basalt-VIO-Kosha):
+    metrics.csv, trajectory_plot.png, trajectory_tum.txt."""
+    from kosha_openvins.evaluation import Trajectory, evaluate, load_trajectory, write_metrics_csv
+    from kosha_openvins.plotting import plot_trajectories
+
+    est = load_trajectory(str(out_dir / "estimate.txt"), "tum")
+    with open(out_dir / "trajectory_tum.txt", "w") as f:
+        for t, p, q in zip(est.t_ns, est.pos, est.quat):
+            f.write(f"{int(t) / 1e9:.9f} " + " ".join(f"{float(v):.9f}" for v in (*p, *q)) + "\n")
+
+    span_ns = int(dataset.image_t_ns[num_frames - 1] - dataset.image_t_ns[0])
+    covered = float((est.t_ns[-1] - est.t_ns[0]) / span_ns) if span_ns > 0 else float("nan")
+    steps = np.linalg.norm(np.diff(est.pos, axis=0), axis=1)
+    out = {"poses": len(est), "frames": num_frames, "covered_fraction": covered,
+           "path_length_m": float(steps.sum())}
+    print(f"trajectory: {len(est)} poses for {num_frames} frames, "
+          f"{100.0 * covered:.1f} % of the sequence time, path length {out['path_length_m']:.1f} m")
+    if not gt_path:
+        print("no ground truth: no metrics.csv; trajectory_plot.png shows the estimate only")
+        plot_trajectories(str(out_dir / "trajectory_plot.png"), est.pos, est.pos[:1],
+                          title="Estimate (no ground truth for this sequence; world frame of the estimate)")
+        return out
+    gt = load_trajectory(str(gt_path), args.gt_format)
+    T_i_c0 = rig.T_i_c(0)
+
+    def run_eval(sensor: str):
+        return evaluate(
+            Trajectory(est.t_ns, est.pos, est.quat), gt,
+            T_body_sensor=T_i_c0 if sensor == "cam0" else None,
+            align=args.align, max_gap_ns=int(args.gt_max_gap_ms * 1e6), delta_s=args.relative_interval_s,
+        )
+
+    gt_sensor = args.gt_sensor
+    try:
+        if gt_sensor == "auto":
+            # cam0 and the IMU differ by a large fixed rotation, so the wrong
+            # choice shows up as a constant orientation error of that size.
+            trials = {s: run_eval(s) for s in ("cam0", "imu")}
+            gt_sensor = min(trials, key=lambda s: trials[s].metrics["APE_rotation"]["median"])
+            result = trials[gt_sensor]
+            print("GT frame auto-detected: " + gt_sensor + " (median rotation error "
+                  + ", ".join(f"{s}: {r.metrics['APE_rotation']['median']:.1f} deg" for s, r in trials.items()) + ")")
+        else:
+            result = run_eval(gt_sensor)
+    except ValueError as exc:  # too few poses, or no overlap in time with the GT
+        print(f"no comparison with the ground truth: {exc}")
+        out["evaluation_error"] = str(exc)
+        return out
+    result.info["gt_sensor"] = gt_sensor
+    write_metrics_csv(result, str(out_dir / "metrics.csv"))
+    for name, s in result.metrics.items():
+        print(f"{name:13s} [{result.units[name]:3s}] rmse {s['rmse']:.4f}  mean {s['mean']:.4f}  median {s['median']:.4f}")
+    in_span = int(((gt.t_ns >= dataset.image_t_ns[0]) & (gt.t_ns <= dataset.image_t_ns[num_frames - 1])).sum())
+    print(f"alignment: {args.align}, scale {result.scale:.4f}, {result.num_matched} GT poses evaluated "
+          f"of {in_span} in the processed part of the sequence")
+    lo, hi = max(est.t_ns[0], gt.t_ns[0]), min(est.t_ns[-1], gt.t_ns[-1])
+    e_sel = (est.t_ns >= lo) & (est.t_ns <= hi)
+    g_sel = (gt.t_ns >= lo) & (gt.t_ns <= hi)
+    ate = result.metrics["ATE"]
+    plot_trajectories(
+        str(out_dir / "trajectory_plot.png"), result.est_aligned[e_sel], gt.pos[g_sel],
+        title=(f"OpenVINS vs ground truth ({args.align} aligned)  -  "
+               f"ATE rmse {ate['rmse']:.3f} m, median {ate['median']:.3f} m"),
+    )
+    out.update({"metrics": result.metrics, "gt_sensor": gt_sensor, "alignment": args.align,
+                "alignment_scale": result.scale, "evaluated_gt_poses": result.num_matched,
+                "gt_poses_in_span": in_span})
+    return out
+
+
+def run_sequence(args: argparse.Namespace, tag: str) -> bool:
+    """One sequence. Returns False when OpenVINS did not finish it (what it wrote is still evaluated)."""
+    from kosha_openvins import reports
+    from kosha_openvins.calibration import imu_noise, load_rig
+    from kosha_openvins.config import LAMARIA_SETTINGS, read_timing, write_openvins_config
+    from kosha_openvins.dataset import EurocDataset
+
+    seq = Path(args.data_root) / tag
+    calib = seq / "calibration.json"
+    gt_path = Path(args.gt) if args.gt else (seq / "gt" / "pose_gt.txt")
+    gt_path = gt_path if gt_path.is_file() else None
+    for path in (seq, calib):
+        if not path.exists():
+            raise FileNotFoundError(f"{path} does not exist")
+    out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / VARIANT
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"dataset {args.dataset}, sequence {tag}, OpenVINS (unmodified, its own KLT tracker)")
+    print(f"output folder: {out_dir}")
+    info = {"dataset": args.dataset, "sequence": tag, "frontend_key": VARIANT,
+            "options": {k: v for k, v in sorted(vars(args).items())}, "machine": reports.machine()}
+
+    def save_info():
+        with open(out_dir / "run_info.json", "w") as f:
+            json.dump(info, f, indent=2, default=str)
+
+    save_info()
+    if not Path(args.binary).is_file():
+        raise SystemExit(f"{args.binary} does not exist. Build it once with:\n  bash {HERE / 'scripts' / 'setup_pod.sh'}")
+
+    # --- data ---------------------------------------------------------------------
+    rig = load_rig(str(calib))
+    dataset = EurocDataset(str(seq))
+    cameras = min(args.cameras, rig.num_cams, 2 if dataset.stereo else 1)
+    num_frames = len(dataset) if args.max_frames <= 0 else min(len(dataset), args.max_frames)
+    duration = (dataset.image_t_ns[num_frames - 1] - dataset.image_t_ns[0]) / 1e9
+    imu_rate = (len(dataset.imu_t_ns) - 1) / max((dataset.imu_t_ns[-1] - dataset.imu_t_ns[0]) / 1e9, 1e-9)
+    print(f"data: {dataset.root}, {num_frames} of {len(dataset)} frames ({duration:.1f} s), "
+          f"IMU {imu_rate:.0f} Hz, cameras used: {cameras}")
+    for cam in range(cameras):
+        fx, fy, cx, cy = rig.K[cam]
+        print(f"camera {cam}: pinhole {rig.size[cam][0]} x {rig.size[cam][1]}, "
+              f"fx {fx:.2f} fy {fy:.2f} cx {cx:.2f} cy {cy:.2f}")
+
+    # the images and the IMU as the runner reads them
+    frames_csv, imu_csv = out_dir / "input_frames.csv", out_dir / "input_imu.csv"
+    with open(frames_csv, "w") as f:
+        f.write("#timestamp [ns],cam0 image,cam1 image\n")
+        for i in range(num_frames):
+            f.write(",".join([str(int(dataset.image_t_ns[i]))] + [str(p) for p in dataset._paths[i][:cameras]]) + "\n")
+    t_end = int(dataset.image_t_ns[num_frames - 1]) + 1_000_000_000  # a second past the last image
+    with open(imu_csv, "w") as f:
+        f.write("#timestamp [ns],w_x,w_y,w_z [rad/s],a_x,a_y,a_z [m/s^2]\n")
+        for t, g, a in zip(dataset.imu_t_ns, dataset.gyro, dataset.accel):
+            if int(t) > t_end:
+                break
+            # float(): the repr of a numpy scalar is "np.float64(...)" from numpy 2 on
+            f.write(f"{int(t)}," + ",".join(repr(float(v)) for v in (*g, *a)) + "\n")
+
+    # --- configuration ------------------------------------------------------------
+    noise = imu_noise(rig, args.imu_noise, args.imu_noise_scale)
+    config = write_openvins_config(out_dir / "config", rig, noise, cameras, round(imu_rate),
+                                   out_dir / "timing.txt", args.overrides)
+    print(f"OpenVINS configuration: {config} (config/tum_vi/estimator_config.yaml with: "
+          + ", ".join(f"{k}={v[0]}" for k, v in LAMARIA_SETTINGS.items())
+          + (", " + ", ".join(f"{k}={v}" for k, v in args.overrides.items()) if args.overrides else "") + ")")
+    print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope {noise['gyro_noise']:.2e}, "
+          f"accelerometer {noise['accel_noise']:.2e}, bias random walks {noise['gyro_walk']:.2e} / "
+          f"{noise['accel_walk']:.2e}")
+
+    # --- estimator ----------------------------------------------------------------
+    est = run_estimator(args, config, frames_csv, imu_csv, out_dir)
+    info["openvio"] = est  # the key summarize.py of openvio/kosha reads
+    save_info()
+    init = est["initialized_image"]
+    print(f"OpenVINS: exit code {est['returncode']} after {est['wall_s']:.1f}s"
+          + (f" ({num_frames / est['wall_s']:.1f} frames per second)" if est["wall_s"] > 0 else "")
+          + (f", initialized at image {init}" if init is not None else ", NOT initialized"))
+    if est["stopped"]:
+        print(f"OpenVINS stopped at image {est['stopped']['image']}: {est['stopped']['reason']}")
+    if est["map_points"] is not None:
+        print(f"reconstruction.ply: {est['map_points']} points with intensity colors")
+
+    # --- latency table (also for a run without a trajectory) -----------------------
+    stages = dict(est["stage_ms"])
+    own = read_timing(out_dir / "timing.txt")  # OpenVINS's own times of its stages
+    if own:
+        stages.pop("openvins", None)
+        stages.update(own)
+    info["openvio"]["stage_ms"] = stages
+    rows = reports.write_latency(out_dir / "latency.csv", num_frames, {}, stages, est["wall_s"], None,
+                                 est["utilization"], info["machine"]["cpu_count"])
+    reports.print_latency(rows)
+
+    estimate = out_dir / "estimate.txt"
+    if not estimate.is_file() or sum(1 for line in open(estimate) if not line.startswith("#")) < 2:
+        save_info()
+        raise RuntimeError(f"OpenVINS wrote no poses (see {out_dir / 'openvins.log'})")
+
+    # --- IMU biases and corrections ---------------------------------------------------
+    imu = reports.imu_report(out_dir / "frames.csv", out_dir / "openvins.log", out_dir)
+    info["imu"] = imu
+    if imu:
+        c = imu["corrections"]
+        print(f"IMU: gyroscope bias {imu['gyro_bias_norm']['last']:.4f} deg/s (change over the run "
+              f"{imu['gyro_bias_norm']['change']:+.4f}), accelerometer bias {imu['accel_bias_norm']['last']:.4f} "
+              f"m/s^2 ({imu['accel_bias_norm']['change']:+.4f}); time offset {imu['time_offset_ms']['last']:.3f} ms"
+              + (f"; extrinsics corrected by {np.linalg.norm(c['extrinsic_rotation_deg']):.4f} deg, "
+                 f"{np.linalg.norm(c['extrinsic_translation_cm']):.4f} cm"
+                 if "extrinsic_rotation_deg" in c and "extrinsic_translation_cm" in c else ""))
+
+    # --- evaluation -----------------------------------------------------------------
+    info["result"] = evaluate_run(args, rig, gt_path, out_dir, num_frames, dataset)
+    save_info()
+    print(f"results written to {out_dir.resolve()}")
+    return est["returncode"] == 0
+
+
+def main() -> None:
+    args = parse_args()
+    failed = []
+    for tag in args.tags:
+        print(f"\n=== {args.dataset} {tag} OpenVINS baseline")
+        try:
+            if not run_sequence(copy.copy(args), tag):
+                failed.append(tag)
+        except Exception:
+            if len(args.tags) <= 1:
+                raise
+            traceback.print_exc()
+            failed.append(tag)
+    if failed:
+        raise SystemExit(f"FAILED: {' '.join(failed)}")
+
+
+if __name__ == "__main__":
+    main()

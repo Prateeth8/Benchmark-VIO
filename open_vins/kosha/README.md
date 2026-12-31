@@ -1,0 +1,69 @@
+# OpenVINS baseline
+
+[OpenVINS](https://github.com/rpng/open_vins) (upstream `6948812`), unmodified, as the baseline of the
+benchmark: its own KLT tracker, initializer and MSCKF. No file of `ov_core`, `ov_init` or `ov_msckf` is changed.
+What is added is in this folder: a ROS-free build with a serial runner that reads image files instead of a ROS
+bag, the configuration written from the sequence's calibration, and the outputs of the benchmark.
+
+**Status: written on a machine without a compiler. Nothing here has been built or run; the Python and shell
+files were parse-checked, the C++ was only read.** The smoke test is the first real test.
+
+## Commands on the pod
+
+```bash
+mkdir -p /root/openvins
+git clone -b openvins-baseline https://github.com/Prateeth8/Benchmark-VIO.git /root/openvins/Benchmark-VIO
+bash /root/openvins/Benchmark-VIO/open_vins/kosha/scripts/setup_pod.sh   # packages, python3 venv, pip, build
+
+source /root/openvins/venv/bin/activate
+cd /root/openvins/Benchmark-VIO/open_vins/kosha
+bash scripts/run_benchmark.sh smoke                          # 400 frames of LaMAria R_01_easy
+RUN_NAME=baseline1 bash scripts/run_benchmark.sh lamaria     # R_01_easy and R_03_easy, complete
+```
+
+One sequence by hand: `python run_openvins.py R_01_easy --max-frames 1000`. If something fails, send
+`open_vins/setup.log`, or `<result folder>/logs/lamaria_baseline.log` and
+`<result folder>/lamaria/<sequence>/baseline/openvins.log`.
+
+## Outputs
+
+`/workspace/prateeth/benchmark-vio-out/openvins/<run-name>/` holds `summary.md`, `summary.csv`, `logs/` and per
+sequence `lamaria/<sequence>/baseline/`, with the files of `openvio/kosha`:
+
+| File | Content |
+|---|---|
+| `metrics.csv` | ATE [m], APE rotation [deg], RTE [m], RRE [deg]: rmse, mean, median, std, min, max. The evaluation of Basalt-VIO-Kosha (`evaluation.py`, unchanged). |
+| `imu_report.csv`, `imu_bias_plot.png` | Gyroscope and accelerometer bias over the run, and what OpenVINS corrected online: camera-IMU time offset, rotation and translation of the camera-IMU extrinsics of cam0. |
+| `trajectory_plot.png` | Estimate against ground truth in x-z, y-z, x-y and 3D. |
+| `reconstruction.ply` | The features OpenVINS triangulated for its active tracks, and its SLAM features, each at its last estimate, with the cam0 image intensity as color. |
+| `latency.csv` | Milliseconds per frame and share of image loading and of OpenVINS's own stage times (tracking, propagation, MSCKF update, SLAM update, SLAM delayed initialization, re-triangulation and marginalization), and the CPU cores in use. |
+
+Also `config/` (the OpenVINS configuration of the run), `openvins.log`, `frames.csv` (state per image),
+`timing.txt` (OpenVINS's timing file), `estimate.txt`, `trajectory_tum.txt`, `run_info.json`.
+
+## How OpenVINS is run
+
+- **Build.** `cpp/CMakeLists.txt` compiles the OpenVINS sources with the file lists its own
+  `ov_msckf/cmake/ROS1.cmake` uses when ROS is not found, without the aruco tracker.
+- **Runner.** `cpp/kosha_serial_msckf.cpp` does what `ros1_serial_msckf.cpp` does through `ROS1Visualizer`: images
+  wait in a queue and are processed once an IMU sample is newer than the image time; an image that comes sooner
+  than `1 / track_frequency` after the last one is dropped; both cameras of a time go in as one measurement.
+- **Configuration.** `kosha_openvins/config.py` takes OpenVINS's `config/tum_vi/estimator_config.yaml` (its
+  hand-held configuration with a consumer IMU and 20 Hz images) and changes five entries, each for a property of
+  the data and listed at the end of the written file:
+
+  | Key | Value | Why |
+  |---|---|---|
+  | `use_stereo` | `false` | The two Aria cameras point 75 degrees apart and their images differ in size (758 x 572 and 757 x 569), so there is no stereo KLT between them. Both cameras are still used, each tracked on its own. |
+  | `use_mask` | `false` | The template's masks are for the TUM-VI fisheye images. |
+  | `init_dyn_use` | `true` | The recordings start while walking; the static initializer needs a start at rest. |
+  | `init_window_time` | `2.0` | What the template says to use with the dynamic initializer. |
+  | `gravity_mag` | `9.81` | The template has the value of the TUM-VI site. |
+
+  The Kalibr files are written from `calibration.json`: undistorted pinhole cameras, `T_imu_cam` from `T_b_s`
+  (the body frame is the right IMU). The IMU noise is the one OpenVINS ships with that configuration
+  (`--imu-noise`). Nothing was tuned on LaMAria. `--ov-set KEY=VALUE` changes any estimator key; `--cameras 1`
+  runs monocular.
+
+`ov_data` of upstream (377 MB of ground-truth and simulation trajectories of other datasets) is not in this
+repository; the estimator does not read it.

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# OpenVINS baseline (unmodified estimator, its own KLT tracker) on LaMAria.
+#
+#   bash scripts/run_benchmark.sh smoke      400 frames of R_01_easy; checks that every output is there
+#   bash scripts/run_benchmark.sh lamaria    R_01_easy and R_03_easy, complete, against the ground truth
+#
+#   SEQUENCES="R_01_easy" bash scripts/run_benchmark.sh lamaria     chosen sequences
+#   EXTRA="--cameras 1" bash scripts/run_benchmark.sh lamaria       options of run_openvins.py
+#   RUN_NAME=baseline1 bash scripts/run_benchmark.sh lamaria        name of the result folder
+#
+# Output: $OUTPUT_ROOT/<run-name>/lamaria/<sequence>/baseline/ and, per run name, logs/, summary.md, summary.csv
+# (OUTPUT_ROOT default /workspace/prateeth/benchmark-vio-out/openvins).
+set -uo pipefail
+
+KOSHA="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OPENVINS="$(cd "$KOSHA/.." && pwd)"
+export OUTPUT_ROOT="${OUTPUT_ROOT:-/workspace/prateeth/benchmark-vio-out/openvins}"
+VENV="${VENV:-/root/openvins/venv}"
+PYTHON="${PYTHON:-$VENV/bin/python}"
+STAGE="${1:-}"
+NAME="${RUN_NAME:-${STAGE}_$(date +%Y%m%d_%H%M%S)}"
+read -r -a EXTRA_ARGS <<< "${EXTRA:-}"
+read -r -a SEQUENCE_LIST <<< "${SEQUENCES:-}"
+
+cd "$KOSHA"
+fail() { echo; echo "FAILED: $*" >&2; exit 1; }
+
+preflight() {
+  [ -x "$PYTHON" ] || fail "no Python environment at $VENV; run: bash $KOSHA/scripts/setup_pod.sh"
+  [ -x "${OPENVINS_BIN:-$OPENVINS/build_kosha/kosha_serial_msckf}" ] || fail "OpenVINS is not built; run: bash $KOSHA/scripts/setup_pod.sh"
+  mkdir -p "$OUTPUT_ROOT/$NAME/logs"
+}
+
+run() {  # [run_openvins.py options]
+  local log="$OUTPUT_ROOT/$NAME/logs/lamaria_baseline.log"
+  echo "=== lamaria / OpenVINS baseline -> $OUTPUT_ROOT/$NAME/lamaria (log: $log)"
+  "$PYTHON" run_openvins.py ${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"} --run-name "$NAME" "$@" \
+      ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$log"
+  return "${PIPESTATUS[0]}"
+}
+
+smoke() {
+  SEQUENCE_LIST=("${SEQUENCE_LIST[@]:-R_01_easy}")
+  run --max-frames 400 || echo "(run_openvins.py reported a failure; the checks below say what is missing)"
+  local out="$OUTPUT_ROOT/$NAME/lamaria/${SEQUENCE_LIST[0]}/baseline"
+  "$PYTHON" - "$out" <<'PYEOF' || fail "smoke test checks (see above; log: $OUTPUT_ROOT/$NAME/logs/lamaria_baseline.log, estimator: $out/openvins.log)"
+import json, os, sys
+out = sys.argv[1]
+ok = True
+
+def check(condition, message):
+    global ok
+    if not condition:
+        print("ERROR: " + message)
+        ok = False
+
+for name in ["config/estimator_config.yaml", "openvins.log", "frames.csv", "timing.txt", "estimate.txt",
+             "trajectory_tum.txt", "metrics.csv", "trajectory_plot.png", "reconstruction.ply", "imu_report.csv",
+             "imu_bias_plot.png", "latency.csv", "run_info.json"]:
+    check(os.path.isfile(f"{out}/{name}") and os.path.getsize(f"{out}/{name}") > 0, f"{name} is missing or empty")
+if not os.path.isfile(f"{out}/run_info.json"):
+    sys.exit(1)
+info = json.load(open(f"{out}/run_info.json"))
+est, res = info.get("openvio") or {}, info.get("result") or {}
+if est:
+    init = est.get("initialized_image")
+    print(f"OpenVINS: exit code {est.get('returncode')}, initialized at image {init}, {res.get('poses')} poses, "
+          f"{est.get('map_points')} map points; stage times [ms] {est.get('stage_ms')}; {est.get('summary')}")
+    check(est.get("returncode") == 0, "the estimator did not finish: " + str(est.get("stopped") or "see openvins.log"))
+    check(init is not None, "the estimator never initialized (see the [init] lines in openvins.log)")
+    check((est.get("map_points") or 0) > 0, "reconstruction.ply has no points")
+    if init is not None and res:
+        check(res["poses"] >= 0.8 * (res["frames"] - init - 1), "poses are missing after the initialization")
+else:
+    check(False, "the estimator did not run")
+if "metrics" in res:
+    mt = res["metrics"]
+    print(f"ATE rmse {mt['ATE']['rmse']:.3f} m, RTE rmse {mt['RTE']['rmse']:.3f} m, APE rotation rmse "
+          f"{mt['APE_rotation']['rmse']:.2f} deg, RRE rmse {mt['RRE']['rmse']:.2f} deg over "
+          f"{res['evaluated_gt_poses']} GT poses, GT sensor {res['gt_sensor']} (400 frames: a sanity value)")
+    check(mt["RTE"]["rmse"] < 1.0, "the relative translation error over 1 s is above 1 m: the estimate diverged")
+else:
+    check(False, "no comparison with the ground truth: " + str(res.get("evaluation_error", "no result")))
+if info.get("imu"):
+    print(f"IMU report: gyro bias {info['imu']['gyro_bias_norm']['last']:.4f} deg/s, accel bias "
+          f"{info['imu']['accel_bias_norm']['last']:.4f} m/s^2, time offset "
+          f"{info['imu']['time_offset_ms']['last']:.3f} ms, corrections {info['imu']['corrections']}")
+sys.exit(0 if ok else 1)
+PYEOF
+  echo
+  "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
+  echo "SMOKE TEST PASSED ($OUTPUT_ROOT/$NAME)"
+}
+
+case "$STAGE" in
+  smoke) preflight; smoke ;;
+  lamaria)
+    preflight
+    status=0
+    run || status=1
+    echo
+    "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
+    [ "$status" -eq 0 ] || fail "a sequence did not finish (log: $OUTPUT_ROOT/$NAME/logs/lamaria_baseline.log)" ;;
+  *) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
