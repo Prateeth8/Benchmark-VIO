@@ -13,12 +13,11 @@
  * images wait in a queue and are processed once an IMU sample is newer than the image time (with the current
  * camera-IMU time offset); the masks of the config are used, else empty masks.
  * Start of the filter (5th argument):
- *   standstill (default)  the recording starts at rest: the filter is started 0.5 s after the first image with zero
+ *   standstill            the recording starts at rest: the filter is started 0.5 s after the first image with zero
  *                         velocity, zero biases and the attitude from the mean accelerometer reading of that time
  *                         (what OpenVINS's static initializer computes), through VioManager::initialize_with_gt.
  *                         The images of that half second are not used.
- *   openvins              OpenVINS's own initializer (init_* of the config), tried on every image until it succeeds.
- *                         Its dynamic method costs about half a second per try with a 1 kHz IMU.
+ *   openvins (default)    OpenVINS's own initializer (init_* of the config), tried on every image until it succeeds.
  *
  * The images are read from disk by background threads, a few frames ahead of the estimator (KOSHA_READ_AHEAD frames,
  * default 24; 0 reads them in the main thread): a network volume is slow per file, not in parallel. What the estimator
@@ -162,7 +161,7 @@ int main(int argc, char **argv) {
   const std::string frames_path = argv[2];
   const std::string imu_path = argv[3];
   const std::string out_dir = argv[4];
-  const std::string init_mode = (argc > 5) ? argv[5] : "standstill";
+  const std::string init_mode = (argc > 5) ? argv[5] : "openvins";
   if (init_mode != "standstill" && init_mode != "openvins") {
     std::printf("ERROR: the start is standstill or openvins, not %s\n", init_mode.c_str());
     return EXIT_FAILURE;

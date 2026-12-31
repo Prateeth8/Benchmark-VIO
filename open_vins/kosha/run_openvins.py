@@ -75,10 +75,10 @@ def parse_args() -> argparse.Namespace:
     g = p.add_argument_group("OpenVINS")
     g.add_argument("--binary", default=os.environ.get(
         "OPENVINS_BIN", str(OPENVINS / "build_kosha" / "kosha_serial_msckf")), help="the runner executable")
-    g.add_argument("--init", choices=["standstill", "openvins"], default="standstill",
-                   help="standstill: start 0.5 s after the first image at rest, attitude from the accelerometer "
-                        "(the LaMAria recordings start at rest); openvins: OpenVINS's own initializer (slow with a "
-                        "1 kHz IMU: about half a second per image until it succeeds)")
+    g.add_argument("--init", choices=["openvins", "standstill"], default="openvins",
+                   help="openvins: OpenVINS's own initializer (with its dynamic method); standstill: start 0.5 s "
+                        "after the first image at rest, attitude from the accelerometer, for a recording on which "
+                        "the initializer does not succeed")
     g.add_argument("--cameras", type=int, choices=[1, 2], default=2,
                    help="2: both cameras, each tracked on its own (binocular); 1: cam0 only")
     g.add_argument("--imu-noise", choices=["openvins", "kosha", "datasheet"], default="openvins",

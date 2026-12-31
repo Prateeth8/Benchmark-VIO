@@ -58,13 +58,12 @@ Also `config/` (the OpenVINS configuration of the run), `openvins.log`, `frames.
   | `use_mask` | `false` | The template's masks are for the TUM-VI fisheye images. |
   | `gravity_mag` | `9.81` | The template has the value of the TUM-VI site. |
 
-- **Start of the filter.** The LaMAria recordings start at rest. By default (`--init standstill`) the runner
-  starts the filter 0.5 s after the first image with zero velocity, zero biases and the attitude from the mean
-  accelerometer reading of that half second, through OpenVINS's `VioManager::initialize_with_gt`; this is what
-  OpenVINS's static initializer computes and how Basalt starts. `init_max_features` is set to `num_pts`, because
-  only OpenVINS's own initializer raises the tracker's feature count after the start. `--init openvins` runs
-  OpenVINS's own initializer instead (with `init_dyn_use: true`, `init_window_time: 2.0`); with the 1 kHz IMU its
-  dynamic method costs about half a second per image until it succeeds.
+- **Start of the filter.** By default (`--init openvins`) OpenVINS's own initializer starts the filter, with its
+  dynamic method switched on (`init_dyn_use: true`, `init_window_time: 2.0`); on R_01_easy it succeeds at image 35.
+  `--init standstill` is for a recording on which it does not succeed: the runner starts the filter 0.5 s after the
+  first image with zero velocity, zero biases and the attitude from the mean accelerometer reading of that half
+  second, through OpenVINS's `VioManager::initialize_with_gt`, and sets `init_max_features` to `num_pts` (only
+  OpenVINS's own initializer raises the tracker's feature count after the start).
 
   The Kalibr files are written from `calibration.json`: undistorted pinhole cameras, `T_imu_cam` from `T_b_s`
   (the body frame is the right IMU). The IMU noise is the one OpenVINS ships with that configuration

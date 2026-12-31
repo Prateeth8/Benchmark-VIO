@@ -50,7 +50,7 @@ def _matrix(T: np.ndarray, indent: str = "    ") -> str:
 
 
 def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_cameras: int, imu_rate: float,
-                          timing_path: Path, overrides: Dict[str, str], init: str = "standstill",
+                          timing_path: Path, overrides: Dict[str, str], init: str = "openvins",
                           template: Path = TEMPLATE) -> Path:
     """Write the three files into `folder`; returns the path of estimator_config.yaml.
 

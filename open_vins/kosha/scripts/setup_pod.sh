@@ -58,10 +58,9 @@ python -m pip install -r "$KOSHA/requirements.txt"
 python -c "import cv2, numpy, scipy, matplotlib, psutil; print('numpy', numpy.__version__, '| scipy', scipy.__version__, '| opencv', cv2.__version__)"
 
 echo "==> 3/3 OpenVINS (without ROS)"
-if [ "${REBUILD:-0}" = 1 ] || [ ! -x "$BUILD_DIR/kosha_serial_msckf" ]; then
-  cmake -S "$KOSHA/cpp" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
-  cmake --build "$BUILD_DIR" -j "$JOBS"
-fi
+# always: after a git pull only the changed files are compiled again
+cmake -S "$KOSHA/cpp" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$BUILD_DIR" -j "$JOBS"
 [ -x "$BUILD_DIR/kosha_serial_msckf" ] || { echo "the build did not produce $BUILD_DIR/kosha_serial_msckf" >&2; exit 1; }
 echo "runner: $BUILD_DIR/kosha_serial_msckf"
 
