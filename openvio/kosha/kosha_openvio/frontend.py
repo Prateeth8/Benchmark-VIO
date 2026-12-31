@@ -1,6 +1,7 @@
 """Learned visual front end: DISK keypoints, LightGlue matching and MAGSAC++
 outlier rejection. This is kosha_vio/frontend.py of Basalt-VIO-Kosha (its
-``--frontend disk``), unchanged apart from this text: there it replaces
+``--frontend disk``), unchanged apart from this text and the switch
+``FrontendConfig.magsac`` (off: every LightGlue match and flow track is kept): there it replaces
 Basalt's patch-based optical flow, here the optical flow of OpenVIO's feature
 tracker. It produces for every camera a map ``track id -> pixel position``,
 where one id denotes one landmark across cameras and frames; run_openvio.py
@@ -64,6 +65,7 @@ class FrontendConfig:
     lg_width_confidence: float = 0.99
 
     # MAGSAC++ (temporal verification)
+    magsac: bool = True  # False: no outlier rejection (variant "DISK")
     magsac_px_threshold: float = 1.5
     magsac_confidence: float = 0.999
     magsac_max_iters: int = 500  # bounds the worst case (low inlier ratio)
@@ -310,6 +312,9 @@ class LearnedFrontend:
         idx = np.nonzero(ok)[0]
 
         inliers = np.zeros(n, dtype=bool)
+        if not cfg.magsac and not strict:
+            inliers[idx] = True  # no outlier rejection
+            return inliers
         if idx.size < cfg.magsac_min_matches:
             # too few points for a reliable model
             inliers[idx] = not strict

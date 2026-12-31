@@ -60,6 +60,9 @@ class OdometryPipeline {
   void SetMaxImages(int max_images) { max_images_ = max_images; }
   // CSV file with one line per image that has a state: counts, position, velocity, biases, time offset (empty: none)
   void SetFramesPath(const std::string& frames_path) { frames_path_ = frames_path; }
+  // PLY file with the map at the end of the run: the last position of every track the estimator triangulated and used
+  // (window update) or holds as a landmark, colored with the image intensity at its last pixel (empty: none)
+  void SetMapPath(const std::string& map_path) { map_path_ = map_path; }
 
   /**
    * @brief Process the whole dataset (or until Stop())
@@ -83,6 +86,7 @@ class OdometryPipeline {
   std::string output_path_;
   std::string tracks_path_;
   std::string frames_path_;
+  std::string map_path_;
   int max_images_ = 0;
   std::map<CallbackType, std::vector<std::function<void()>>> callbacks_;
   std::unique_ptr<VisualInertialOdometry> odometry_;

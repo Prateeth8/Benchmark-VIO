@@ -1,32 +1,41 @@
 #!/usr/bin/env bash
-# OpenVIO + DISK / LightGlue / MAGSAC++ on LaMAria, in three stages:
+# OpenVIO with six front ends on LaMAria, TUM-VI, EuRoC and Ego4D.
 #
-#   bash scripts/run_benchmark.sh smoke    400 frames of R_01_easy; checks every stage and stops
-#                                          with a message at the first one that does not work
-#   bash scripts/run_benchmark.sh small    the first 1000 frames of R_01_easy against the ground truth
-#   bash scripts/run_benchmark.sh full     R_01_easy, R_02_easy, R_03_easy complete, against the ground truth
-#   bash scripts/run_benchmark.sh all      smoke, then small, then full
+#   bash scripts/run_benchmark.sh smoke      400 frames of LaMAria R_01_easy with every front end; checks the
+#                                            outputs of each and says which front ends work
+#   bash scripts/run_benchmark.sh small      the first 1000 frames of LaMAria R_01_easy with every front end
+#   bash scripts/run_benchmark.sh lamaria    R_01_easy, R_03_easy                      every front end, complete
+#   bash scripts/run_benchmark.sh tumvi      corridor1 ... corridor6                   (python prepare_data.py tumvi first)
+#   bash scripts/run_benchmark.sh euroc      MH_01 ... MH_05                           (python prepare_data.py euroc first)
+#   bash scripts/run_benchmark.sh euroc_calib  the EuRoC calibration sequences with IMU (prepare_data.py euroc_calib)
+#   bash scripts/run_benchmark.sh ego4d      every prepared Ego4D clip                 (prepare_data.py ego4d ...)
+#   bash scripts/run_benchmark.sh all        lamaria, tumvi, euroc, euroc_calib, ego4d, one after the other
 #
-# Other sequences:        TAGS="R_02_easy R_03_easy" bash scripts/run_benchmark.sh small
-# With the baseline:      BASELINE=1 bash scripts/run_benchmark.sh full
-#                         (also runs OpenVIO's own optical-flow tracker, same configuration, for comparison)
-# Options of run_openvio.py: EXTRA="--stereo none --no-klt" bash scripts/run_benchmark.sh small
+# Front ends: klt (a), disk (b), eloftr (c), disk_magsac (d), eloftr_oanet (e), disk_raft (f).
+#   FRONTENDS="klt disk_magsac" bash scripts/run_benchmark.sh tumvi      chosen front ends
+#   SEQUENCES="corridor1" bash scripts/run_benchmark.sh tumvi            chosen sequences
+#   EXTRA="--stereo none" bash scripts/run_benchmark.sh euroc            options of run_openvio.py
+#   RUN_NAME=paper1 bash scripts/run_benchmark.sh all                    name of the result folder (default
+#                                                                        <stage>_<date_time>); the same name again
+#                                                                        adds to / replaces runs in that folder
 #
-# Input:  $DATA_ROOT/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}
-# Output: $OUTPUT_ROOT/<tag>/<stage>_<date_time>/  (with run.log); RUN_NAME replaces <stage>_<date_time>.
+# Output: $OUTPUT_ROOT/<run-name>/<dataset>/<sequence>/<frontend>/ and, per run name, logs/, summary.md, summary.csv.
+# A front end or sequence that fails does not stop the others; the failures are listed at the end.
 set -uo pipefail
 
 KOSHA="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPENVIO="$(cd "$KOSHA/.." && pwd)"
-WORKSPACE="${WORKSPACE:-/workspace/prateeth}"
-export DATA_ROOT="${DATA_ROOT:-$WORKSPACE/lamaria/data/training}"
-export OUTPUT_ROOT="${OUTPUT_ROOT:-$WORKSPACE/lamaria/benchmark-vio-out/openvio}"
-VENV="${VENV:-$OPENVIO/.venv}"
+export OUTPUT_ROOT="${OUTPUT_ROOT:-/workspace/prateeth/benchmark-vio-out/openvio}"
+VENV="${VENV:-/root/openvio/venv}"
 PYTHON="${PYTHON:-$VENV/bin/python}"
 STAGE="${1:-}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
+NAME="${RUN_NAME:-${STAGE}_$STAMP}"
+read -r -a FRONTEND_LIST <<< "${FRONTENDS:-klt disk eloftr disk_magsac eloftr_oanet disk_raft}"
 read -r -a EXTRA_ARGS <<< "${EXTRA:-}"
-read -r -a TAGS <<< "${TAGS:-}"
+read -r -a SEQUENCE_LIST <<< "${SEQUENCES:-}"
+FAILED=()
+SKIPPED=()
 
 cd "$KOSHA"
 fail() { echo; echo "FAILED: $*" >&2; exit 1; }
@@ -34,33 +43,55 @@ fail() { echo; echo "FAILED: $*" >&2; exit 1; }
 preflight() {
   [ -x "$PYTHON" ] || fail "no Python environment at $VENV; run: bash $KOSHA/scripts/setup_pod.sh"
   [ -x "${OPENVIO_BIN:-$OPENVIO/build/bin/vio}" ] || fail "OpenVIO is not built; run: bash $KOSHA/scripts/setup_pod.sh"
-  [ -d "$DATA_ROOT" ] || fail "DATA_ROOT=$DATA_ROOT does not exist"
+  mkdir -p "$OUTPUT_ROOT/$NAME/logs"
 }
 
-run_one() {  # <tag> <run-name> [run_openvio.py options]
-  local tag="$1" name="$2"; shift 2
-  local out="$OUTPUT_ROOT/$tag/$name"
-  mkdir -p "$out"
-  echo "=== $tag -> $out"
-  "$PYTHON" run_openvio.py "$tag" --run-name "$name" "$@" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$out/run.log"
-  return "${PIPESTATUS[0]}"
+run() {  # <dataset> <frontend> [run_openvio.py options]: all (chosen) sequences of the dataset
+  local dataset="$1" frontend="$2"; shift 2
+  local log="$OUTPUT_ROOT/$NAME/logs/${dataset}_${frontend}.log"
+  echo "=== $dataset / $frontend -> $OUTPUT_ROOT/$NAME/$dataset (log: $log)"
+  "$PYTHON" run_openvio.py --dataset "$dataset" ${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"} \
+      --frontend "$frontend" --run-name "$NAME" "$@" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$log"
+  local status="${PIPESTATUS[0]}"
+  [ "$status" -eq 0 ] || FAILED+=("$dataset/$frontend")
+  return "$status"
+}
+
+dataset_runs() {  # <dataset> [options]
+  local dataset="$1"; shift
+  # a dataset without (prepared) sequences is skipped, not failed
+  if ! "$PYTHON" -c "import sys; from kosha_openvio import datasets; sys.exit(0 if datasets.sequences('$dataset') else 3)"; then
+    echo "=== $dataset: no prepared sequences, skipped (python prepare_data.py $dataset)"
+    SKIPPED+=("$dataset")
+    return 0
+  fi
+  for frontend in "${FRONTEND_LIST[@]}"; do
+    run "$dataset" "$frontend" "$@"
+  done
+}
+
+finish() {
+  echo
+  "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
+  [ ${#SKIPPED[@]} -eq 0 ] || echo "SKIPPED (not prepared): ${SKIPPED[*]}"
+  if [ ${#FAILED[@]} -gt 0 ]; then
+    echo "FAILED (dataset/front end; see $OUTPUT_ROOT/$NAME/logs): ${FAILED[*]}" >&2
+    exit 1
+  fi
 }
 
 smoke() {
-  local tag="${TAGS[0]:-R_01_easy}" name="${RUN_NAME:-smoke_$STAMP}"
-  local out="$OUTPUT_ROOT/$tag/$name"
-  run_one "$tag" "$name" --max-frames 400 --require-cuda \
-    || echo "(run_openvio.py reported a failure; the checks below say what is missing)"
-  for f in openvio_config.yaml tracks.json frame_stats.csv openvio.log frames.csv trajectory_tum.txt \
-           estimate.txt metrics.csv trajectory_plot.png run_info.json; do
-    [ -s "$out/$f" ] || fail "$f is missing or empty in $out (log: $out/run.log)"
-  done
-  "$PYTHON" - "$out" <<'PYEOF' || fail "smoke test checks (see above; log: $out/run.log)"
-import csv, json, sys
-out = sys.argv[1]
-info = json.load(open(f"{out}/run_info.json"))
-front, vio, res = info["frontend"], info["openvio"], info["result"]
-stats = list(csv.DictReader(open(f"{out}/frame_stats.csv")))
+  SEQUENCE_LIST=("${SEQUENCE_LIST[@]:-R_01_easy}")
+  local passed=() broken=()
+  for frontend in "${FRONTEND_LIST[@]}"; do
+    local require=(--require-cuda)
+    [ "$frontend" = klt ] && require=()
+    run lamaria "$frontend" --max-frames 400 ${require[@]+"${require[@]}"} \
+      || echo "(run_openvio.py reported a failure; the checks below say what is missing)"
+    local out="$OUTPUT_ROOT/$NAME/lamaria/${SEQUENCE_LIST[0]}/$frontend"
+    if "$PYTHON" - "$out" "$frontend" <<'PYEOF'
+import csv, json, os, sys
+out, frontend = sys.argv[1], sys.argv[2]
 ok = True
 
 def check(condition, message):
@@ -69,87 +100,89 @@ def check(condition, message):
         print("ERROR: " + message)
         ok = False
 
-# --- front end
-tracks = sorted(int(r["tracks"]) for r in stats[1:])
-median_tracks = tracks[len(tracks) // 2]
-m = front["mean_per_frame"]
-age = front["median_track_age_frames"]
-print(f"front end: {len(stats)} frames, {front['device']}, {front['frames_per_s']:.1f} fps; tracks per frame: "
-      f"median {median_tracks}; {m['lightglue_matches']:.0f} LightGlue matches, {m['optical_flow']:.1f} by "
-      f"optical flow; median track age {age} frames")
-check(len(stats) == 400, "expected 400 frames")
-check(median_tracks >= 30, "the front end gives (almost) no tracks")
-check(m["lightglue_matches"] >= 30, "LightGlue matches (almost) nothing between consecutive images")
-check(age is not None and age >= 5, "tracks live for fewer than 5 frames")
-stereo = info["options"]["stereo"] != "none"
-if stereo:
-    print(f"stereo per frame: LightGlue {m['stereo_lightglue']:.1f}, added by dense stereo {m['stereo_dense']:.1f}; "
-          f"stereo: {front['stereo']}")
-    check(m["stereo_lightglue"] + m["stereo_dense"] >= 1.0, "(almost) no camera-1 matches")
-    if front["stereo_agree_frames"] >= 20:
-        print(f"dense stereo vs LightGlue: median difference {front['stereo_agree_px_median']:.2f} px "
-              f"over {front['stereo_agree_frames']} frames")
-        check(front["stereo_agree_px_median"] <= 2.0, "dense stereo disagrees with LightGlue (geometry?)")
+files = ["openvio_config.yaml", "openvio.log", "frames.csv", "trajectory_tum.txt", "estimate.txt", "metrics.csv",
+         "trajectory_plot.png", "reconstruction.ply", "imu_report.csv", "imu_bias_plot.png", "latency.csv",
+         "run_info.json"] + (["tracks.json", "frame_stats.csv"] if frontend != "klt" else [])
+for name in files:
+    check(os.path.isfile(f"{out}/{name}") and os.path.getsize(f"{out}/{name}") > 0, f"{name} is missing or empty")
+if not os.path.isfile(f"{out}/run_info.json"):
+    sys.exit(1)
+info = json.load(open(f"{out}/run_info.json"))
+front, vio, res = info.get("frontend") or {}, info.get("openvio") or {}, info.get("result") or {}
 
-# --- OpenVIO
-init, ext = vio["initialized_image"], vio["external_tracks"] or {}
-print(f"OpenVIO: exit code {vio['returncode']}, initialized at image {init} ({vio.get('initialization', '-')}), "
-      f"{res['poses']} poses; tracks: {ext}")
-check(vio["returncode"] == 0, "vio did not finish: " + str(vio["stopped"] or "see openvio.log"))
-check(init is not None, "the estimator never initialized (see 'Initialized' / the initializer lines in openvio.log)")
-check(bool(ext) and ext.get("used", 0) > 0, "vio did not use the track files")
-if ext:
-    check(ext.get("used", 0) >= 0.8 * ext.get("camera0", 0),
-          "vio dropped more than 20 % of the tracks (image border? grid cap?)")
-    if stereo and m["stereo_lightglue"] + m["stereo_dense"] >= 1.0:
-        check(ext.get("camera1_used", 0) >= 0.5 * ext.get("camera1", 0),
-              "vio rejected more than half of the camera-1 pixels (stereo extrinsics? epipolar threshold?)")
-if init is not None:
-    check(res["poses"] >= 0.9 * (res["frames"] - init - 1), "poses are missing after the initialization")
+if frontend != "klt" and front.get("mean_per_frame"):
+    m = front["mean_per_frame"]
+    age = front["median_track_age_frames"]
+    stats = list(csv.DictReader(open(f"{out}/frame_stats.csv")))
+    print(f"front end: {front['description']}; {len(stats)} frames on {front['device']}, "
+          f"{front['frames_per_s']:.1f} fps; tracks per frame {m['tracks']:.0f} ({m['tracked']:.0f} continued, "
+          f"{m['new']:.0f} new), median track age {age} frames; stereo: {front['stereo']}")
+    if front.get("matcher"): print("matcher: " + front["matcher"])
+    if front.get("outlier_rejection"): print(front["outlier_rejection"])
+    check(len(stats) == 400, "expected 400 frames")
+    check(m["tracks"] >= 30, "the front end gives (almost) no tracks")
+    check(m["tracked"] >= 20, "(almost) no track continues from one image to the next")
+    check(age is not None and age >= 5, "tracks live for fewer than 5 frames")
+    if info["options"]["stereo"] != "none":
+        check(m["stereo_lightglue"] + m["stereo_dense"] >= 1.0, "(almost) no camera-1 matches")
+elif frontend != "klt":
+    check(False, "the front end did not finish (see the log)")
 
-# --- evaluation
+if vio:
+    init, ext = vio.get("initialized_image"), vio.get("external_tracks") or {}
+    print(f"OpenVIO: exit code {vio.get('returncode')}, initialized at image {init}, {res.get('poses')} poses, "
+          f"{vio.get('map_points')} map points; stage times [ms] {vio.get('stage_ms')}; tracks {ext}")
+    check(vio.get("returncode") == 0, "vio did not finish: " + str(vio.get("stopped") or "see openvio.log"))
+    check(init is not None, "the estimator never initialized (see openvio.log)")
+    check(bool(vio.get("stage_ms")), "vio printed no stage times")
+    check((vio.get("map_points") or 0) > 0, "reconstruction.ply has no points")
+    if frontend != "klt":
+        check(ext.get("used", 0) > 0, "vio did not use the track files")
+        check(ext.get("used", 0) >= 0.8 * ext.get("camera0", 0), "vio dropped more than 20 % of the tracks")
+        if ext.get("camera1", 0) > 400:
+            check(ext.get("camera1_used", 0) >= 0.5 * ext["camera1"],
+                  "vio rejected more than half of the camera-1 pixels (stereo extrinsics? epipolar threshold?)")
+    if init is not None and res:
+        check(res["poses"] >= 0.9 * (res["frames"] - init - 1), "poses are missing after the initialization")
+else:
+    check(False, "vio did not run")
+
 if "metrics" in res:
     mt = res["metrics"]
     print(f"ATE rmse {mt['ATE']['rmse']:.3f} m, RTE rmse {mt['RTE']['rmse']:.3f} m, APE rotation rmse "
           f"{mt['APE_rotation']['rmse']:.2f} deg, RRE rmse {mt['RRE']['rmse']:.2f} deg over "
-          f"{res['evaluated_gt_poses']} GT poses, GT sensor {res['gt_sensor']} "
-          f"(400 frames: a sanity value, not a result)")
+          f"{res['evaluated_gt_poses']} GT poses, GT sensor {res['gt_sensor']} (400 frames: a sanity value)")
     check(mt["RTE"]["rmse"] < 1.0, "the relative translation error over 1 s is above 1 m: the estimate diverged")
 else:
-    check(False, "no comparison with the ground truth: " + res.get("evaluation_error", "no --gt"))
+    check(False, "no comparison with the ground truth: " + str(res.get("evaluation_error", "no result")))
+if info.get("imu"):
+    print(f"IMU report: gyro bias {info['imu']['gyro_bias_norm']['last']:.4f} deg/s, accel bias "
+          f"{info['imu']['accel_bias_norm']['last']:.4f} m/s^2, time offset "
+          f"{info['imu']['time_offset_ms']['last']:.3f} ms, corrections {info['imu']['corrections']}")
 sys.exit(0 if ok else 1)
 PYEOF
-  echo
-  echo "SMOKE TEST PASSED ($out)"
-}
-
-sequences() {  # <stage> <default tags...>
-  local stage="$1"; shift
-  local tags=("${TAGS[@]+"${TAGS[@]}"}")
-  [ ${#tags[@]} -eq 0 ] && tags=("$@")
-  local name="${RUN_NAME:-${stage}_$STAMP}"
-  local opts=()
-  [ "$stage" = small ] && opts=(--max-frames 1000)
-  local names="$name" failed=()
-  for tag in "${tags[@]}"; do
-    run_one "$tag" "$name" ${opts[@]+"${opts[@]}"} || failed+=("$tag")
-    if [ "${BASELINE:-0}" = 1 ]; then
-      run_one "$tag" "${name}_klt" ${opts[@]+"${opts[@]}"} --frontend klt || failed+=("$tag(klt)")
+    then passed+=("$frontend"); echo "--- smoke test of $frontend: PASSED"
+    else broken+=("$frontend"); echo "--- smoke test of $frontend: FAILED (log: $OUTPUT_ROOT/$NAME/logs/lamaria_$frontend.log)"
     fi
   done
-  [ "${BASELINE:-0}" = 1 ] && names="$name,${name}_klt"
   echo
-  "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT" "$names" "${tags[@]}"
-  if [ ${#failed[@]} -gt 0 ]; then
-    echo "FAILED: ${failed[*]}" >&2
-    return 1
+  "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
+  echo "smoke test passed: ${passed[*]:-none}"
+  if [ ${#broken[@]} -gt 0 ]; then
+    echo "smoke test FAILED: ${broken[*]}" >&2
+    exit 1
   fi
+  echo "SMOKE TEST PASSED ($OUTPUT_ROOT/$NAME)"
 }
 
 case "$STAGE" in
   smoke) preflight; smoke ;;
-  small) preflight; sequences small R_01_easy ;;
-  full)  preflight; sequences full R_01_easy R_02_easy R_03_easy ;;
-  all)   preflight; smoke && sequences small R_01_easy && sequences full R_01_easy R_02_easy R_03_easy ;;
-  *)     sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  small) preflight; SEQUENCE_LIST=("${SEQUENCE_LIST[@]:-R_01_easy}"); dataset_runs lamaria --max-frames 1000; finish ;;
+  lamaria|tumvi|euroc|euroc_calib|ego4d) preflight; dataset_runs "$STAGE"; finish ;;
+  all)
+    preflight
+    [ ${#SEQUENCE_LIST[@]} -eq 0 ] || fail "SEQUENCES applies to one dataset, not to 'all'"
+    for dataset in lamaria tumvi euroc euroc_calib ego4d; do dataset_runs "$dataset"; done
+    finish ;;
+  *) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

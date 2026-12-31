@@ -34,7 +34,7 @@ namespace {
 void PrintUsage() {
   std::cout << "Usage:\n"
                "  vio odometry --dataset_path DIR --config_path FILE [--output_path FILE] [--tracks_path DIR]\n"
-               "               [--max_images N] [--frames_path FILE] [--section.key=value ...]\n"
+               "               [--max_images N] [--frames_path FILE] [--map_path FILE] [--section.key=value ...]\n"
                "  vio gui --dataset_path DIR --config_path FILE [--output_path FILE] [--shots_path DIR] "
                "[--exit_at_end] [--tracks_path DIR] [--max_images N] [--section.key=value ...]\n"
                "\n"
@@ -44,7 +44,8 @@ void PrintUsage() {
                "  --tracks_path DIR: external front end, the features of every image come from DIR/<image name>.bin\n"
                "  (records of int32 track id, int32 camera, float32 x, float32 y) instead of the optical flow.\n"
                "  --max_images N processes the first N images; --frames_path FILE writes one CSV line per image\n"
-               "  (counts, position, velocity, biases, time offset).\n";
+               "  (counts, position, velocity, biases, time offset); --map_path FILE writes the points of the\n"
+               "  used tracks and landmarks as a PLY file with the image intensity as color.\n";
 }
 
 // Command-line arguments: the tool's own flags and the option overrides (keys with a dot)
@@ -92,6 +93,7 @@ std::string Flag(const Arguments& arguments, const std::string& key) {
 bool ConfigurePipeline(const Arguments& arguments, vio::OdometryPipeline* pipeline) {
   pipeline->SetTracksPath(Flag(arguments, "tracks_path"));
   pipeline->SetFramesPath(Flag(arguments, "frames_path"));
+  pipeline->SetMapPath(Flag(arguments, "map_path"));
   const std::string max_images = Flag(arguments, "max_images");
   if (!max_images.empty()) {
     try {

@@ -21,6 +21,7 @@
 #include <png.h>
 
 #include <algorithm>
+#include <cmath>
 #include <csetjmp>
 #include <cstdint>
 #include <cstdio>
@@ -317,6 +318,8 @@ bool OdometryPipeline::Run() {
   odometry_ = std::make_unique<VisualInertialOdometry>(options_);
   const Estimator& estimator = odometry_->estimator();
 
+  std::map<int, Eigen::Vector3d> map_points;  // Map output: last position of every used track, by id
+  std::map<int, uchar> map_intensity;         // Map output: image intensity at the last pixel of a track
   RunTotals totals;
   int initialized_index = -1;
   size_t next_imu = 0;
@@ -375,6 +378,24 @@ bool OdometryPipeline::Run() {
     }
 
     const FrameReport& report = odometry_->report();
+    if (!map_path_.empty()) {
+      // Intensity of every tracked point at its latest pixel, then the points of this image's update
+      for (const PixelObservation& observation : report.observations) {
+        const int u = static_cast<int>(std::lround(observation.pixel.x()));
+        const int v = static_cast<int>(std::lround(observation.pixel.y()));
+        if (observation.camera == 0 && u >= 0 && v >= 0 && u < image.cols && v < image.rows) {
+          map_intensity[observation.id] = image.at<uchar>(v, u);
+        }
+      }
+      if (report.has_state) {
+        for (const TrackReport& track : estimator.track_reports()) {
+          if (track.has_point && track.point.allFinite() &&
+              (track.outcome == TrackOutcome::kAccepted || track.outcome == TrackOutcome::kLandmark)) {
+            map_points[track.id] = track.point;
+          }
+        }
+      }
+    }
     if (report.initialized) {
       const InitializerResult& init = report.initialization;
       initialized_index = static_cast<int>(i);
@@ -444,6 +465,31 @@ bool OdometryPipeline::Run() {
            "accepted_by_loss={} mean_offset={:.2f}",
            found.searched, found.matched, found.conflicts, found.added, found.merged, by_loss(found.added_by_loss),
            by_loss(found.accepted_by_loss), found.offset_sum / std::max(1, found.added));
+  {
+    const StageTimes& times = odometry_->stage_times();
+    const double per_image = 1e3 / std::max(1, times.images);
+    LOG_INFO("Stage times [ms per image]: images={} tracking={:.3f} landmark_search={:.3f} initialization={:.3f} "
+             "stereo={:.3f} estimator={:.3f}",
+             times.images, per_image * times.tracking, per_image * times.landmark_search,
+             per_image * times.initialization, per_image * times.stereo, per_image * times.estimator);
+  }
+  if (!map_path_.empty()) {
+    std::ofstream ply(map_path_);
+    if (!ply) {
+      LOG_ERROR("Cannot open the map output {}", map_path_);
+      return false;
+    }
+    ply << "ply\nformat ascii 1.0\ncomment OpenVIO map: used tracks and landmarks, world frame of the estimate [m]\n"
+        << "element vertex " << map_points.size() << "\nproperty float x\nproperty float y\nproperty float z\n"
+        << "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n" << std::setprecision(7);
+    for (const auto& point : map_points) {
+      const auto intensity = map_intensity.find(point.first);
+      const int gray = (intensity != map_intensity.end()) ? intensity->second : 128;
+      ply << point.second.x() << ' ' << point.second.y() << ' ' << point.second.z() << ' ' << gray << ' ' << gray
+          << ' ' << gray << '\n';
+    }
+    LOG_INFO("Map: {} points written to {}", map_points.size(), map_path_);
+  }
   if (external_tracks) {
     const FeatureTracker::ExternalStatistics& external = odometry_->feature_tracker().external_statistics();
     LOG_INFO("External tracks: images={} camera0={} used={} continued={} untrackable={} invalid={} camera1={} "

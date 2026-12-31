@@ -62,7 +62,9 @@ build/bin/vio odometry --dataset_path DIR --config_path FILE --output_path out.t
 With `--tracks_path` the features of every image are read from `TRACKS/<image name>.bin` (records of `int32 track id,
 int32 camera, float32 x, float32 y`; camera 1 is the pixel of the same track in the second camera of a stereo rig)
 instead of being tracked by optical flow; the landmark search, the initializer and the estimator run unchanged.
-`--max_images N` processes the first N images and `--frames_path FILE` writes one CSV line per image. The DISK +
+`--max_images N` processes the first N images and `--frames_path FILE` writes one CSV line per image. `--map_path FILE`
+writes the points of the used tracks and landmarks as a PLY file, colored with the image intensity; the run summary
+in the log ends with the time per stage (`Stage times`). The DISK +
 LightGlue + MAGSAC++ front end that writes such files, and the LaMAria runs, are in [kosha/](../kosha/README.md).
 
 ## 4. Evaluate

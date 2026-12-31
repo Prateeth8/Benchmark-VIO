@@ -16,7 +16,20 @@
 #include "vio/geometry/lie_group.h"
 #include "vio/util/logging.h"
 
+#include <chrono>
+
 namespace vio {
+namespace {
+
+// Seconds since `start`, which is set to now
+double Lap(std::chrono::steady_clock::time_point* start) {
+  const auto now = std::chrono::steady_clock::now();
+  const double seconds = std::chrono::duration<double>(now - *start).count();
+  *start = now;
+  return seconds;
+}
+
+}  // namespace
 
 bool VisualInertialOdometryOptions::Check() const {
   if (!camera.Check()) {
@@ -73,12 +86,15 @@ bool VisualInertialOdometry::ProcessImage(Timestamp timestamp, const cv::Mat& im
   report_.timestamp = timestamp;
 
   // Track features, then find lost landmarks at their predicted pixels
+  auto lap = std::chrono::steady_clock::now();
+  stage_times_.images++;
   auto frame = std::make_shared<Frame>(timestamp, index, image);
   if (tracks != nullptr) {
     feature_tracker_.SetExternalFeatures(*tracks, frame.get(), previous_.get());
   } else {
     feature_tracker_.TrackFeatures(frame.get(), previous_.get());
   }
+  stage_times_.tracking += Lap(&lap);
   cv::Mat image_f;
   const bool find_landmarks = options_.estimator.landmark_dormant_time > 0.0 && estimator_.IsInitialized();
   if (find_landmarks) {
@@ -93,6 +109,7 @@ bool VisualInertialOdometry::ProcessImage(Timestamp timestamp, const cv::Mat& im
     observations.push_back({feature->id, Eigen::Vector2d(feature->pixel.x, feature->pixel.y)});
   }
   previous_ = frame;
+  stage_times_.landmark_search += Lap(&lap);
 
   // Initialize; the initialization image itself is not used by the estimator
   if (!estimator_.IsInitialized()) {
@@ -138,6 +155,7 @@ bool VisualInertialOdometry::ProcessImage(Timestamp timestamp, const cv::Mat& im
       feature_tracker_.SetMaxFeatures(options_.feature_tracker.max_features);
       report_.initialized = true;
     }
+    stage_times_.initialization += Lap(&lap);
     return true;
   }
   report_.initialization = init_result_;
@@ -149,6 +167,7 @@ bool VisualInertialOdometry::ProcessImage(Timestamp timestamp, const cv::Mat& im
     const std::vector<PixelObservation> camera1 = (tracks != nullptr)
                                                       ? feature_tracker_.CheckExternalStereo(*frame, *tracks)
                                                       : feature_tracker_.MatchStereo(*frame, image1);
+    stage_times_.stereo += Lap(&lap);
     stereo.insert(stereo.end(), camera1.begin(), camera1.end());
     report_.has_state = estimator_.ProcessImage(timestamp, stereo);
   } else {
@@ -169,6 +188,7 @@ bool VisualInertialOdometry::ProcessImage(Timestamp timestamp, const cv::Mat& im
         (estimator_.rig().R_ItoC * jpl::ToRotation(estimator_.orientation())).transpose();
     landmark_tracker_.UpdatePatches(*frame, image_f, landmark_ids, updated_ids, R_CtoG);
   }
+  stage_times_.estimator += Lap(&lap);
   return report_.has_state;
 }
 

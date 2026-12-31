@@ -1,41 +1,51 @@
 #!/usr/bin/env python3
-"""Run OpenVIO with the Kosha learned front end (DISK + LightGlue + MAGSAC++)
-on a stereo + IMU sequence (LaMAria ASL folder) and compare the trajectory
-with the ground truth.
+"""Run OpenVIO with one of six front ends on a sequence of the benchmark and
+compare the trajectory with the ground truth.
 
-Usage (sequence names are folders under --data-root):
-    python run_openvio.py R_01_easy                     one sequence
-    python run_openvio.py R_01_easy --max-frames 1000   the first 1000 frames
-    python run_openvio.py R_01_easy R_02_easy R_03_easy several sequences
-    python run_openvio.py R_01_easy --frontend klt      OpenVIO's own tracker (baseline)
+    python run_openvio.py --dataset lamaria R_01_easy --frontend disk_magsac
+    python run_openvio.py --dataset tumvi corridor1 corridor2 --frontend eloftr_oanet
+    python run_openvio.py --dataset euroc --frontend klt            all sequences of the dataset
+    python run_openvio.py --dataset lamaria R_01_easy --max-frames 1000
 
-    reads   <data-root>/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}
-    writes  <output-root>/<tag>/<run-name>/   (run-name: date_time unless
-                                               --run-name is given)
+Front ends (--frontend):
+    klt           a) OpenVIO's own optical-flow tracker (the original baseline, no GPU)
+    disk          b) DISK + LightGlue (kornia), no outlier rejection
+    eloftr        c) Efficient LoFTR (authors' repository), no outlier rejection
+    disk_magsac   d) DISK + LightGlue + MAGSAC++
+    eloftr_oanet  e) Efficient LoFTR + OANet
+    disk_raft     f) DISK keypoints tracked by RAFT optical flow (authors' repository)
 
-Explicit paths instead of a tag:
+Datasets (--dataset, see kosha_openvio/datasets.py and prepare_data.py):
+    lamaria (R_01_easy, R_03_easy), tumvi (corridor1-6), euroc (MH_01-05),
+    euroc_calib (the EuRoC calibration sequences with IMU), ego4d (prepared clips)
+
+Explicit paths instead of a dataset:
     python run_openvio.py --dataset-path <dir with cam0,cam1,imu0> \
-        --calib <calibration.json> --gt <pose file> --output <dir>
+        --calib <LaMAria calibration.json> | --openvio-config <OpenVIO yaml> [--gt <pose file>] --output <dir>
 
 Three stages per sequence:
   1. the front end runs over the images (GPU) and writes one track file per
-     image: tracks/<image name>.bin;
+     image: tracks/<image name>.bin (not for klt);
   2. `vio odometry --tracks_path tracks ...` (the OpenVIO estimator, C++, one
      CPU thread) reads the IMU, the images and the track files;
   3. the trajectory is compared with the ground truth, with the evaluation of
      Basalt-VIO-Kosha.
 
-Outputs:
-    openvio_config.yaml      the configuration `vio` ran with (calibration + method)
+Results: <output-root>/<run-name>/<dataset>/<sequence>/<frontend>/
+    metrics.csv              ATE, APE rotation, RTE, RRE (rmse/mean/median/std/min/max)
+    imu_report.csv           gyroscope / accelerometer bias over the run, and the online
+    imu_bias_plot.png        corrections: camera-IMU time offset, extrinsic rotation and translation
+    trajectory_plot.png      x-z, y-z, x-y and 3D: estimate vs ground truth
+    reconstruction.ply       points of the tracks OpenVIO used and of its landmarks, colored
+                             with the image intensity (world frame of the estimate)
+    latency.csv              ms per frame of every module, its share, CPU cores and GPU in use
+    openvio_config.yaml      the configuration `vio` ran with
     dataset/                 the sequence as `vio` reads it (links, time stamps, IMU)
-    tracks/                  track files; tracks.json: settings and statistics
+    tracks/, tracks.json     track files; settings and statistics of the front end
     frame_stats.csv          front end per frame: track counts, time per stage
-    openvio.log              output of `vio`
-    frames.csv               estimator per image: counts, position, velocity, biases
+    openvio.log, frames.csv  output of `vio`; estimator per image (counts, position, velocity, biases)
     trajectory_tum.txt       time[s] tx ty tz qx qy qz qw (world_from_imu), from `vio`
     estimate.txt             the same poses, time stamps in ns
-    metrics.csv              ATE, APE rotation, RTE, RRE (rmse/mean/median/...)
-    trajectory_plot.png      x-z, y-z, x-y and 3D: estimate vs ground truth
     run_info.json            options and the numbers printed at the end
 """
 
@@ -61,32 +71,44 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 OPENVIO = HERE.parent
 
-# RunPod layout
-DEFAULT_DATA_ROOT = "/workspace/prateeth/lamaria/data/training"
-DEFAULT_OUTPUT_ROOT = "/workspace/prateeth/lamaria/benchmark-vio-out/openvio"
+# RunPod layout (the sources of the datasets are in kosha_openvio/datasets.py)
+DEFAULT_OUTPUT_ROOT = "/workspace/prateeth/benchmark-vio-out/openvio"
+
+FRONTENDS = {
+    "klt": "a) OpenVIO feature tracker (optical flow), the original baseline",
+    "disk": "b) DISK + LightGlue",
+    "eloftr": "c) Efficient LoFTR",
+    "disk_magsac": "d) DISK + LightGlue + MAGSAC++",
+    "eloftr_oanet": "e) Efficient LoFTR + OANet",
+    "disk_raft": "f) DISK + RAFT",
+}
 
 
 def parse_args() -> argparse.Namespace:
+    from kosha_openvio import datasets
+
     p = argparse.ArgumentParser(
-        description="OpenVIO with the DISK + LightGlue + MAGSAC++ front end of Basalt-VIO-Kosha")
-    p.add_argument("tags", nargs="*", metavar="TAG",
-                   help="sequence name(s) under --data-root, e.g. R_01_easy")
-    p.add_argument("--data-root", default=os.environ.get("DATA_ROOT", DEFAULT_DATA_ROOT))
+        description="OpenVIO with six front ends on LaMAria, TUM-VI, EuRoC and Ego4D",
+        epilog="front ends: " + "; ".join(f"{k}: {v}" for k, v in FRONTENDS.items()))
+    p.add_argument("tags", nargs="*", metavar="SEQUENCE",
+                   help="sequence name(s) of --dataset, e.g. R_01_easy (default: all of the dataset)")
+    p.add_argument("--dataset", choices=datasets.DATASETS, default="lamaria")
     p.add_argument("--output-root", default=os.environ.get("OUTPUT_ROOT", DEFAULT_OUTPUT_ROOT))
-    p.add_argument("--dataset-path", default=None,
-                   help="folder with cam0, cam1, imu0 (default: <data-root>/<tag>)")
-    p.add_argument("--calib", default=None,
-                   help="LaMAria pinhole calibration JSON, or a calibration JSON written by "
-                        "Basalt-VIO-Kosha (default: <data-root>/<tag>/calibration.json)")
     p.add_argument("--run-name", default=None,
-                   help="results go to <output-root>/<tag>/<run-name> (default: date_time)")
+                   help="results go to <output-root>/<run-name>/<dataset>/<sequence>/<frontend> "
+                        "(default: date_time)")
+    p.add_argument("--dataset-path", default=None,
+                   help="explicit sequence: folder with cam0, cam1, imu0 (with --calib or --openvio-config)")
+    p.add_argument("--calib", default=None,
+                   help="explicit sequence: LaMAria pinhole calibration JSON (or a basalt_calib.json)")
+    p.add_argument("--openvio-config", default=None,
+                   help="explicit sequence: complete OpenVIO configuration (camera, imu, rig, method)")
     p.add_argument("--output", default=None, help="exact output folder (one sequence)")
     p.add_argument("--max-frames", type=int, default=0, help="0 = all frames")
 
     g = p.add_argument_group("ground truth / evaluation (as in Basalt-VIO-Kosha)")
-    g.add_argument("--gt", default=None,
-                   help="ground-truth trajectory (default: <data-root>/<tag>/gt/pose_gt.txt)")
-    g.add_argument("--gt-format", choices=["auto", "tum", "euroc"], default="auto")
+    g.add_argument("--gt", default=None, help="ground-truth trajectory (default: the one of the dataset)")
+    g.add_argument("--gt-format", choices=["auto", "tum", "euroc"], default=None)
     g.add_argument("--gt-sensor", choices=["auto", "cam0", "imu"], default="auto",
                    help="sensor the GT poses refer to; auto picks the one whose "
                         "orientation agrees with the estimate")
@@ -97,56 +119,55 @@ def parse_args() -> argparse.Namespace:
                    help="time interval for the relative errors (RTE, RRE)")
 
     g = p.add_argument_group("front end")
-    g.add_argument("--frontend", choices=["disk", "klt"], default="disk",
-                   help="disk: DISK + LightGlue + MAGSAC++ tracks; klt: OpenVIO's own "
-                        "optical-flow tracker (the baseline, no GPU)")
+    g.add_argument("--frontend", choices=list(FRONTENDS), default="disk_magsac")
     g.add_argument("--device", default=None, help="cuda / cuda:0 / cpu (default: cuda when available)")
     g.add_argument("--require-cuda", action="store_true",
                    help="stop instead of running the front end on the CPU")
     g.add_argument("--stereo", choices=["both", "sgbm", "lightglue", "none"], default="both",
-                   help="camera-1 pixels of the tracks. disk: both = LightGlue matches, and dense "
-                        "stereo (rectification + SGBM) for the tracks LightGlue misses; sgbm / "
-                        "lightglue: one of the two. klt: anything but none = OpenVIO's own stereo "
-                        "match. none: monocular")
+                   help="camera-1 pixels of the tracks. disk, disk_magsac: both = LightGlue matches, and dense "
+                        "stereo (rectification + SGBM) for the tracks LightGlue misses; sgbm / lightglue: one "
+                        "of the two. eloftr*, disk_raft: dense stereo. klt: OpenVIO's own stereo match. "
+                        "none: monocular")
     g.add_argument("--max-detections", type=int, default=1024, help="DISK keypoints per image")
     g.add_argument("--grid-size", type=int, default=40,
                    help="new tracks: at most one per empty cell of this size [px]")
-    g.add_argument("--magsac-px", type=float, default=1.5, help="MAGSAC++ inlier threshold [px]")
+    g.add_argument("--magsac-px", type=float, default=1.5,
+                   help="inlier threshold of MAGSAC++ (disk_magsac) and of the OANet front end [px]")
+    g.add_argument("--raft-iters", type=int, default=12, help="disk_raft: RAFT refinement iterations")
     g.add_argument("--no-klt", action="store_true",
-                   help="do not continue the tracks LightGlue does not match with optical flow "
-                        "(the front end of Basalt-VIO-Kosha versions 1-2)")
+                   help="disk*, eloftr*: do not continue unmatched tracks with optical flow")
     g.add_argument("--klt-max-age", type=int, default=10,
                    help="frames in a row a track may live on optical flow alone")
     g.add_argument("--no-preprocess", action="store_true",
-                   help="feed the raw images to DISK (no CLAHE, bilateral filter, unsharp mask)")
+                   help="feed the raw images to the networks (no CLAHE, bilateral filter, unsharp mask)")
     g.add_argument("--no-clahe", action="store_true")
     g.add_argument("--no-bilateral", action="store_true")
     g.add_argument("--no-unsharp", action="store_true")
     g.add_argument("--io-workers", type=int, default=16,
                    help="threads that read images ahead of the front end; 1 = off")
     g.add_argument("--tracks-from", default=None,
-                   help="run folder of an earlier run of the same sequence: reuse its track "
-                        "files instead of running the front end again")
+                   help="result folder of an earlier run of the same sequence and front end: reuse its "
+                        "track files instead of running the front end again")
 
     g = p.add_argument_group("OpenVIO")
     g.add_argument("--vio", default=os.environ.get("OPENVIO_BIN", str(OPENVIO / "build" / "bin" / "vio")),
                    help="the vio executable")
     g.add_argument("--config", default=str(HERE / "configs" / "lamaria.yaml"),
-                   help="method settings (feature_tracker, landmark_tracker, initializer, estimator)")
+                   help="LaMAria (--calib): method settings (feature_tracker ... estimator)")
     g.add_argument("--imu-noise", choices=["openvio", "kosha", "datasheet"], default="openvio",
-                   help="openvio: the noise model OpenVIO ships for a hand-held consumer IMU "
-                        "(config/tum_vi.yaml); kosha: the model of Basalt-VIO-Kosha; datasheet: "
-                        "the densities of the calibration file")
+                   help="LaMAria (--calib) only; the other datasets use the IMU noise of their OpenVIO "
+                        "configuration. openvio: the model OpenVIO ships for a hand-held consumer IMU "
+                        "(config/tum_vi.yaml); kosha: the model of Basalt-VIO-Kosha; datasheet: the "
+                        "densities of the calibration file")
     g.add_argument("--imu-noise-scale", type=float, default=1.0)
     g.add_argument("--imu-intrinsics", default=None,
                    help="imu_intrinsics.json written by check_calibration.py of Basalt-VIO-Kosha: "
                         "corrects the raw IMU samples (gyroscope matrix, both biases)")
     g.add_argument("--pixel-sigma", type=float, default=None,
-                   help="pixel noise of the estimator and the initializer [px] (default: 1.5 with "
-                        "--frontend disk, whose keypoints are less precise than sub-pixel optical "
-                        "flow; the value of --config, 1.0, with klt)")
+                   help="pixel noise of the estimator and the initializer [px] (default: 1.5 with a "
+                        "learned front end; the value of the configuration, 1.0, with klt)")
     g.add_argument("--border-margin", type=int, default=10,
-                   help="tracks closer than this to the image edge are not used [px]")
+                   help="LaMAria (--calib): tracks closer than this to the image edge are not used [px]")
     g.add_argument("--vio-set", action="append", default=[], metavar="SECTION.KEY=VALUE",
                    help="override an option of the OpenVIO configuration, e.g. "
                         "--vio-set estimator.max_landmarks=100 (may be repeated)")
@@ -154,13 +175,22 @@ def parse_args() -> argparse.Namespace:
 
     args.run_name = args.run_name or datetime.now().strftime("%Y%m%d_%H%M%S")
     args.command = " ".join(shlex.quote(a) for a in sys.argv)
-    explicit = args.dataset_path or args.calib or args.output or args.gt or args.tracks_from
-    if len(args.tags) > 1 and explicit:
-        p.error("--dataset-path/--calib/--gt/--output/--tracks-from apply to a single sequence")
-    if not args.tags and not (args.dataset_path and args.calib):
-        p.error("give a sequence name (e.g. R_01_easy), or both --dataset-path and --calib")
-    if args.tracks_from and args.frontend != "disk":
-        p.error("--tracks-from needs --frontend disk")
+    args.explicit = bool(args.dataset_path)
+    if args.explicit:
+        if args.tags:
+            p.error("--dataset-path is one sequence; give no sequence names")
+        if bool(args.calib) == bool(args.openvio_config):
+            p.error("--dataset-path needs exactly one of --calib and --openvio-config")
+    elif args.calib or args.openvio_config:
+        p.error("--calib / --openvio-config need --dataset-path")
+    else:
+        args.tags = args.tags or datasets.sequences(args.dataset)
+        if not args.tags:
+            p.error(f"no prepared sequences of {args.dataset}; run: python prepare_data.py {args.dataset}")
+    if (args.output or args.gt or args.tracks_from) and len(args.tags) > 1:
+        p.error("--gt/--output/--tracks-from apply to a single sequence")
+    if args.tracks_from and args.frontend == "klt":
+        p.error("--tracks-from needs a learned front end")
     for item in args.vio_set:
         if not re.fullmatch(r"[a-z0-9_]+(\.[a-z0-9_]+)+=.+", item):
             p.error(f"--vio-set {item!r}: expected SECTION.KEY=VALUE")
@@ -168,21 +198,33 @@ def parse_args() -> argparse.Namespace:
 
 
 def resolve_paths(args: argparse.Namespace, tag) -> argparse.Namespace:
-    """Fill dataset / calibration / GT / output paths for one sequence."""
+    """The sequence (args.spec) and the output folder of one run."""
+    from kosha_openvio import datasets
+
     args = copy.copy(args)
-    args.tag = tag
-    if tag:
-        seq = Path(args.data_root) / tag
-        args.dataset_path = args.dataset_path or str(seq)
-        args.calib = args.calib or str(seq / "calibration.json")
-        if args.gt is None and (seq / "gt" / "pose_gt.txt").is_file():
-            args.gt = str(seq / "gt" / "pose_gt.txt")
-        args.output = args.output or str(Path(args.output_root) / tag / args.run_name)
-    args.output = args.output or "results"
-    for name in ("dataset_path", "calib", "gt", "imu_intrinsics", "config", "tracks_from"):
-        value = getattr(args, name)
+    if args.explicit:
+        gt = Path(args.gt) if args.gt else None
+        args.spec = datasets.SequenceSpec(
+            "custom", Path(args.dataset_path).name, Path(args.dataset_path),
+            Path(args.openvio_config) if args.openvio_config else None,
+            Path(args.calib) if args.calib else None, gt, args.gt_format or "auto")
+        args.output = args.output or "results"
+    else:
+        spec = datasets.resolve(args.dataset, tag)
+        if args.gt:
+            spec.gt = Path(args.gt)
+        if args.gt_format:
+            spec.gt_format = args.gt_format
+        args.spec = spec
+        args.output = args.output or str(
+            Path(args.output_root) / args.run_name / args.dataset / tag / args.frontend)
+    args.tag = args.spec.name
+    for name, value in (("dataset", args.spec.path), ("calibration", args.spec.calib),
+                        ("configuration", args.spec.config), ("ground truth", args.spec.gt),
+                        ("--imu-intrinsics", args.imu_intrinsics), ("--config", args.config),
+                        ("--tracks-from", args.tracks_from)):
         if value and not Path(value).exists():
-            raise FileNotFoundError(f"--{name.replace('_', '-')}: {value} does not exist")
+            raise FileNotFoundError(f"{name}: {value} does not exist")
     return args
 
 
@@ -337,17 +379,58 @@ def _num(value: float, digits: int = 3) -> str:
     return f"{value:.{digits}f}" if np.isfinite(value) else ""
 
 
+def build_frontend(args, rig, stereo: bool):
+    """The front end of --frontend on the rig (cameras.CameraRig). Returns
+    (front end, its configuration as a dictionary, description)."""
+    from kosha_openvio.stereo import StereoConfig
+
+    calib = rig if stereo else rig.monocular()
+    name = args.frontend
+    if name in ("disk", "disk_magsac"):
+        from kosha_openvio.frontend import FrontendConfig, LearnedFrontend
+
+        cfg = FrontendConfig(
+            max_detections=args.max_detections, grid_size=args.grid_size,
+            magsac=name == "disk_magsac", magsac_px_threshold=args.magsac_px,
+            klt_fallback=not args.no_klt, klt_max_age=args.klt_max_age,
+        )
+        frontend = LearnedFrontend(calib, cfg, args.device,
+                                   StereoConfig(mode=args.stereo) if stereo else None)
+        text = ("DISK + LightGlue" + (" + MAGSAC++" if cfg.magsac else " (no outlier rejection)")
+                + (f", unmatched tracks followed by optical flow for up to {cfg.klt_max_age} frames"
+                   if cfg.klt_fallback else ""))
+    elif name in ("eloftr", "eloftr_oanet"):
+        from kosha_openvio.frontend_loftr import SemiDenseConfig, SemiDenseFrontend
+
+        cfg = SemiDenseConfig(
+            grid_size=args.grid_size, verifier="oanet" if name == "eloftr_oanet" else "none",
+            klt_fallback=not args.no_klt, klt_max_age=args.klt_max_age,
+            inlier_px_threshold=args.magsac_px,
+        )
+        frontend = SemiDenseFrontend(calib, cfg, args.device, StereoConfig(mode="sgbm") if stereo else None)
+        text = ("Efficient LoFTR matches, tracks refined by optical flow"
+                + (", OANet outlier rejection" if name == "eloftr_oanet" else " (no outlier rejection)"))
+    elif name == "disk_raft":
+        from kosha_openvio.frontend_raft import RaftConfig, RaftFrontend
+
+        cfg = RaftConfig(max_detections=args.max_detections, grid_size=args.grid_size,
+                         raft_iters=args.raft_iters)
+        frontend = RaftFrontend(calib, cfg, args.device, StereoConfig(mode="sgbm") if stereo else None)
+        text = f"DISK keypoints tracked by RAFT ({cfg.raft_iters} iterations, forward-backward check)"
+    else:
+        raise ValueError(f"no Python front end for {name!r}")
+    return frontend, asdict(cfg), text
+
+
 def run_frontend(args, dataset, rig, num_frames: int, stems, out_dir: Path) -> dict:
-    """DISK + LightGlue + MAGSAC++ over the first `num_frames` frames; writes
+    """The learned front end over the first `num_frames` frames; writes
     tracks/<name>.bin, frame_stats.csv and tracks.json. Returns the summary."""
     import cv2
-    import kornia
     import torch
     from tqdm import tqdm
 
-    from kosha_openvio.frontend import FrontendConfig, LearnedFrontend
     from kosha_openvio.preprocess import ImagePreprocessor, PreprocessConfig
-    from kosha_openvio.stereo import StereoConfig
+    from kosha_openvio.reports import ResourceMonitor
     from kosha_openvio.tracks_io import write_tracks
 
     if args.require_cuda and not torch.cuda.is_available():
@@ -358,30 +441,20 @@ def run_frontend(args, dataset, rig, num_frames: int, stems, out_dir: Path) -> d
     torch.set_num_threads(cpus)
     cv2.setNumThreads(cpus)
 
-    cfg = FrontendConfig(
-        max_detections=args.max_detections, grid_size=args.grid_size,
-        magsac_px_threshold=args.magsac_px,
-        klt_fallback=not args.no_klt, klt_max_age=args.klt_max_age,
-    )
     pre_cfg = PreprocessConfig(
         enable=not args.no_preprocess, clahe=not args.no_clahe,
         bilateral=not args.no_bilateral, unsharp=not args.no_unsharp,
     )
     stereo = args.stereo != "none" and rig.num_cams > 1
-    frontend = LearnedFrontend(
-        rig if stereo else rig.monocular(), cfg, args.device,
-        StereoConfig(mode=args.stereo) if stereo else None,
-    )
+    frontend, cfg_dict, description = build_frontend(args, rig, stereo)
     preprocessor = ImagePreprocessor(pre_cfg)
     device = frontend.device
     steps = [name for name, on in (("CLAHE", pre_cfg.clahe), ("bilateral", pre_cfg.bilateral),
                                    ("unsharp mask", pre_cfg.unsharp)) if on and pre_cfg.enable]
-    print(f"front end: DISK + LightGlue + MAGSAC++ on {device} "
-          f"(usable CPUs: {cpus}), frames: {num_frames}")
+    print(f"front end: {FRONTENDS[args.frontend]}: {description}")
+    print(f"device: {device} (usable CPUs: {cpus}), frames: {num_frames}")
     print("preprocessing: " + (" -> ".join(steps) if steps else "off"))
     print(f"stereo: {frontend.stereo_note if stereo else 'off (monocular)'}")
-    print("tracks without a match followed by optical flow: "
-          + (f"on (up to {cfg.klt_max_age} frames)" if cfg.klt_fallback else "off"))
     if device.type != "cuda":
         print("WARNING: the front end runs on the CPU; this is slow")
 
@@ -400,7 +473,8 @@ def run_frontend(args, dataset, rig, num_frames: int, stems, out_dir: Path) -> d
     prev_t = None
     started = time.perf_counter()
     loader = dataset.iter_images(range(num_frames), workers=args.io_workers)
-    with open(out_dir / "frame_stats.csv", "w", buffering=1) as stats:
+    monitor = ResourceMonitor()
+    with monitor, open(out_dir / "frame_stats.csv", "w", buffering=1) as stats:
         stats.write("frame,t_ns,detected,tracked,matched,klt,track_age,new,tracks,stereo,stereo_lightglue,"
                     "stereo_dense,stereo_agree_px,stereo_depth_m,noise_sigma,sudden_motion,peak_gyro_rate,"
                     + ",".join(f"{k}_ms" for k in stage_names) + ",total_ms\n")
@@ -455,18 +529,21 @@ def run_frontend(args, dataset, rig, num_frames: int, stems, out_dir: Path) -> d
     n = max(num_frames, 1)
     total = {**totals, **frontend.timings}
     summary = {
-        "frontend": "DISK + LightGlue + MAGSAC++" + (" + optical-flow continuation" if cfg.klt_fallback else ""),
+        "frontend": FRONTENDS[args.frontend],
+        "description": description,
+        "matcher": getattr(frontend, "matcher_note", None),
+        "outlier_rejection": frontend.verify_summary() if hasattr(frontend, "verify_summary") else None,
+        "utilization": monitor.summary(),
         "frames": num_frames,
         "names": [stems[0], stems[num_frames - 1]],
         "records": records,
         "device": str(device),
         "stereo": frontend.stereo_note if stereo else "off",
-        "config": asdict(cfg),
+        "config": cfg_dict,
         "preprocess": asdict(pre_cfg),
-        "versions": {"torch": torch.__version__, "kornia": kornia.__version__,
-                     "opencv": cv2.__version__, "numpy": np.__version__},
+        "versions": {"torch": torch.__version__, "opencv": cv2.__version__, "numpy": np.__version__},
         "mean_per_frame": {
-            "detected": sums[0] / n, "lightglue_matches": sums[1] / n, "tracked": sums[2] / n,
+            "detected": sums[0] / n, "matched": sums[1] / n, "tracked": sums[2] / n,
             "optical_flow": sums[3] / n, "new": sums[4] / n, "tracks": sums[5] / n,
             "stereo_lightglue": sums[6] / n, "stereo_dense": sums[7] / n,
         },
@@ -486,13 +563,21 @@ def run_frontend(args, dataset, rig, num_frames: int, stems, out_dir: Path) -> d
     print(f"front end: {num_frames} frames in {elapsed:.1f}s ({summary['frames_per_s']:.1f} fps), "
           f"sudden-motion frames: {num_sudden}")
     print("time per frame [ms]: " + ", ".join(f"{k} {v:.1f}" for k, v in summary["mean_stage_ms"].items()))
-    print(f"tracks per frame: {m['tracks']:.1f} ({m['tracked']:.1f} continued: "
-          f"{m['lightglue_matches']:.1f} LightGlue matches before MAGSAC++, "
-          f"{m['optical_flow']:.1f} by optical flow; {m['new']:.1f} new); "
+    print(f"tracks per frame: {m['tracks']:.1f} ({m['tracked']:.1f} continued, of them "
+          f"{m['optical_flow']:.1f} by plain optical flow; {m['new']:.1f} new); "
           f"median track age {summary['median_track_age_frames']} frames")
+    if summary["matcher"]:
+        print("matcher: " + summary["matcher"])
+    if summary["outlier_rejection"]:
+        print(summary["outlier_rejection"])
+    u = summary["utilization"]
+    if u["samples"]:
+        print(f"utilization: {u['cpu_cores_mean']:.1f} CPU cores (max {u['cpu_cores_max']:.1f})"
+              + (f", GPU {u['gpu_util_mean']:.0f} % (max {u['gpu_util_max']:.0f} %), "
+                 f"{u['gpu_mem_max_mb']:.0f} MB" if u["gpu_util_mean"] is not None else ""))
     if stereo:
         line = (f"stereo matches per frame: LightGlue {m['stereo_lightglue']:.1f}, "
-                f"added by dense stereo {m['stereo_dense']:.1f}")
+                f"dense stereo {m['stereo_dense']:.1f}")
         if depth:
             line += f"; median depth of the dense matches {np.median(depth):.2f} m"
         print(line)
@@ -532,21 +617,25 @@ def reuse_tracks(source: Path, stems, num_frames: int, out_dir: Path) -> dict:
 def run_vio(args, dataset_dir: Path, config_path: Path, out_dir: Path, num_frames: int,
             tracks: bool, overrides) -> dict:
     """Run `vio odometry`; its output goes to the terminal and to openvio.log."""
+    from kosha_openvio.reports import ResourceMonitor, parse_stage_times
+
     trajectory = out_dir / "trajectory_tum.txt"
-    for stale in (trajectory, out_dir / "frames.csv"):
+    for stale in (trajectory, out_dir / "frames.csv", out_dir / "reconstruction.ply"):
         if stale.exists():
             stale.unlink()
     cmd = [args.vio, "odometry", "--dataset_path", str(dataset_dir), "--config_path", str(config_path),
            "--output_path", str(trajectory), "--frames_path", str(out_dir / "frames.csv"),
-           "--max_images", str(num_frames)]
+           "--map_path", str(out_dir / "reconstruction.ply"), "--max_images", str(num_frames)]
     if tracks:
         cmd += ["--tracks_path", str(out_dir / "tracks")]
     cmd += [f"--{item}" for item in overrides]
     print("running: " + " ".join(shlex.quote(c) for c in cmd), flush=True)
 
-    info = {"command": cmd, "initialized_image": None, "stopped": None, "external_tracks": None}
+    info = {"command": cmd, "initialized_image": None, "stopped": None, "external_tracks": None,
+            "map_points": None}
     started = time.perf_counter()
-    with open(out_dir / "openvio.log", "w") as log:
+    monitor = ResourceMonitor(gpu=False)  # the estimator does not use the GPU
+    with monitor, open(out_dir / "openvio.log", "w") as log:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 errors="replace", bufsize=1)
         for line in proc.stdout:
@@ -562,11 +651,13 @@ def run_vio(args, dataset_dir: Path, config_path: Path, out_dir: Path, num_frame
             m = re.search(r"External tracks: (.*)", line)
             if m:
                 info["external_tracks"] = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", m.group(1))}
-            m = re.search(r"Calibration: time_offset=(\S+)", line)
+            m = re.search(r"Map: (\d+) points", line)
             if m:
-                info["time_offset_s"] = float(m.group(1))
+                info["map_points"] = int(m.group(1))
         info["returncode"] = proc.wait()
     info["wall_s"] = time.perf_counter() - started
+    info["utilization"] = monitor.summary()
+    info["stage_ms"] = parse_stage_times((out_dir / "openvio.log").read_text(errors="replace"))
     sys.stdout.flush()
     return info
 
@@ -577,6 +668,7 @@ def evaluate_run(args, rig, out_dir: Path, num_frames: int, dataset) -> dict:
     from kosha_openvio.evaluation import Trajectory, evaluate, load_trajectory, write_metrics_csv
     from kosha_openvio.plotting import plot_trajectories
 
+    spec = args.spec
     est = load_trajectory(str(out_dir / "trajectory_tum.txt"), "tum")
     with open(out_dir / "estimate.txt", "w") as f:
         f.write("# timestamp[ns] tx ty tz qx qy qz qw (world_from_imu)\n")
@@ -591,10 +683,13 @@ def evaluate_run(args, rig, out_dir: Path, num_frames: int, dataset) -> dict:
     print(f"trajectory: {len(est)} poses for {num_frames} frames, "
           f"{100.0 * covered:.1f} % of the sequence time, path length {out['path_length_m']:.1f} m")
 
-    if not args.gt:
-        print("no --gt given: skipping metrics.csv and trajectory_plot.png")
+    if not spec.gt:
+        print("no ground truth for this sequence: no metrics.csv; trajectory_plot.png shows the estimate only"
+              + (f" ({spec.note})" if spec.note else ""))
+        plot_trajectories(str(out_dir / "trajectory_plot.png"), est.pos, est.pos[:1],
+                          title="Estimate (no ground truth for this sequence; world frame of the estimate)")
         return out
-    gt = load_trajectory(args.gt, args.gt_format)
+    gt = load_trajectory(str(spec.gt), spec.gt_format)
     T_i_c0 = rig.T_i_c(0)
 
     def run_eval(sensor: str):
@@ -629,7 +724,7 @@ def evaluate_run(args, rig, out_dir: Path, num_frames: int, dataset) -> dict:
               f"mean {s['mean']:.4f}  median {s['median']:.4f}")
     in_span = int(((gt.t_ns >= dataset.image_t_ns[0]) & (gt.t_ns <= dataset.image_t_ns[num_frames - 1])).sum())
     print(f"alignment: {args.align}, scale {result.scale:.4f}, {result.num_matched} GT poses evaluated "
-          f"of {in_span} in the processed part of the sequence")
+          f"of {in_span} in the processed part of the sequence" + (f" ({spec.note})" if spec.note else ""))
 
     # plot only the time span covered by both trajectories
     lo, hi = max(est.t_ns[0], gt.t_ns[0]), min(est.t_ns[-1], gt.t_ns[-1])
@@ -649,16 +744,63 @@ def evaluate_run(args, rig, out_dir: Path, num_frames: int, dataset) -> dict:
     return out
 
 
+def write_config(args, out_dir: Path, stereo_wanted: bool):
+    """openvio_config.yaml of the run. Returns (path, rig for the front end,
+    stereo: the configuration has two cameras)."""
+    from kosha_openvio.calibration import imu_noise, load_rig, write_openvio_config
+    from kosha_openvio.cameras import rig_from_openvio_yaml, write_monocular_config
+
+    spec = args.spec
+    config_path = out_dir / "openvio_config.yaml"
+    if spec.config is None:
+        # LaMAria: camera, imu and rig from calibration.json, the method settings from --config
+        pinhole = load_rig(str(spec.calib))
+        stereo = stereo_wanted and pinhole.num_cams > 1
+        noise = imu_noise(pinhole, args.imu_noise, args.imu_noise_scale)
+        write_openvio_config(
+            str(config_path), pinhole if stereo else pinhole.monocular(), noise, args.config,
+            border_margin=args.border_margin,
+            comment=f"Written by kosha/run_openvio.py for {spec.dataset} {spec.name}.",
+        )
+        print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope "
+              f"{noise['gyro_noise']:.2e}, accelerometer {noise['accel_noise']:.2e}, bias random walks "
+              f"{noise['gyro_walk']:.2e} / {noise['accel_walk']:.2e}")
+    else:
+        # EuRoC, TUM-VI: the configuration OpenVIO ships (the dataset's own calibration); Ego4D: the clip's own
+        full = rig_from_openvio_yaml(str(spec.config))
+        stereo = stereo_wanted and full.num_cams > 1
+        if full.num_cams > 1 and not stereo:
+            write_monocular_config(str(spec.config), str(config_path))
+        else:
+            shutil.copyfile(spec.config, config_path)
+        print(f"configuration from {spec.config}" + ("" if stereo or full.num_cams == 1 else " (camera 0 only)"))
+    rig = rig_from_openvio_yaml(str(config_path))
+    if rig.num_cams != (2 if stereo else 1):
+        raise RuntimeError(f"{config_path} has {rig.num_cams} cameras, expected {2 if stereo else 1}")
+    for cam in range(rig.num_cams):
+        c = rig.cameras[cam]
+        print(f"camera {cam}: {c.model} {c.width} x {c.height}, fx {c.params[0]:.2f} fy {c.params[1]:.2f} "
+              f"cx {c.params[2]:.2f} cy {c.params[3]:.2f}")
+    if stereo:
+        print(f"stereo rig: baseline {100 * rig.baseline():.1f} cm, "
+              f"{rig.axes_angle_deg():.0f} deg between the optical axes")
+    print(f"OpenVIO configuration: {config_path}")
+    return config_path, rig, stereo
+
+
 def run_sequence(args: argparse.Namespace) -> bool:
     """One sequence. Returns False when OpenVIO did not finish the sequence
     (the trajectory it wrote is still evaluated)."""
-    from kosha_openvio.calibration import imu_noise, load_rig, write_openvio_config
+    from kosha_openvio import reports
     from kosha_openvio.dataset import EurocDataset
 
+    spec = args.spec
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"dataset {spec.dataset}, sequence {spec.name}, front end {FRONTENDS[args.frontend]}")
     print(f"output folder: {out_dir}")
-    info = {"options": {k: v for k, v in sorted(vars(args).items())}}
+    info = {"dataset": spec.dataset, "sequence": spec.name, "frontend_key": args.frontend,
+            "options": {k: v for k, v in sorted(vars(args).items())}, "machine": reports.machine()}
 
     def save_info():
         with open(out_dir / "run_info.json", "w") as f:
@@ -669,34 +811,9 @@ def run_sequence(args: argparse.Namespace) -> bool:
         raise SystemExit(f"{args.vio} does not exist. Build OpenVIO once with:\n"
                          f"  bash {HERE / 'scripts' / 'setup_pod.sh'}")
 
-    # --- calibration -> OpenVIO configuration -----------------------------------
-    rig = load_rig(args.calib)
-    stereo = args.stereo != "none" and rig.num_cams > 1
-    if args.stereo != "none" and rig.num_cams < 2:
-        print(f"note: {args.calib} has one camera; running monocular")
-    noise = imu_noise(rig, args.imu_noise, args.imu_noise_scale)
-    config_path = out_dir / "openvio_config.yaml"
-    write_openvio_config(
-        str(config_path), rig if stereo else rig.monocular(), noise, args.config,
-        border_margin=args.border_margin,
-        comment=f"Written by kosha/run_openvio.py for {args.tag or args.dataset_path}.",
-    )
-    for cam in range(rig.num_cams if stereo else 1):
-        fx, fy, cx, cy = rig.K[cam]
-        print(f"camera {cam}: pinhole {rig.size[cam][0]} x {rig.size[cam][1]}, "
-              f"fx {fx:.2f} fy {fy:.2f} cx {cx:.2f} cy {cy:.2f}")
-    if stereo:
-        print(f"stereo rig: baseline {100 * rig.baseline():.1f} cm, "
-              f"{rig.axes_angle_deg():.0f} deg between the optical axes")
-    print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope "
-          f"{noise['gyro_noise']:.2e}, accelerometer {noise['accel_noise']:.2e}, bias random walks "
-          f"{noise['gyro_walk']:.2e} / {noise['accel_walk']:.2e}")
-    print(f"OpenVIO configuration: {config_path}")
-
     # --- data ---------------------------------------------------------------------
-    dataset = EurocDataset(args.dataset_path)
-    if stereo and not dataset.stereo:
-        raise FileNotFoundError(f"{dataset.root} has no cam1 folder; use --stereo none")
+    dataset = EurocDataset(str(spec.path))
+    config_path, rig, stereo = write_config(args, out_dir, args.stereo != "none" and dataset.stereo)
     num_frames = len(dataset) if args.max_frames <= 0 else min(len(dataset), args.max_frames)
     if args.imu_intrinsics:
         M, bg, ba = load_imu_intrinsics(args.imu_intrinsics)
@@ -705,8 +822,6 @@ def run_sequence(args: argparse.Namespace) -> bool:
         print(f"IMU intrinsics from {args.imu_intrinsics}: gyroscope bias "
               f"{np.round(np.degrees(bg), 3)} deg/s, scale {np.round(np.diag(M), 4)}, "
               f"accelerometer bias {np.round(ba, 3)} m/s^2")
-    else:
-        print("IMU samples are used raw (no --imu-intrinsics): OpenVIO estimates the biases")
     duration = (dataset.image_t_ns[num_frames - 1] - dataset.image_t_ns[0]) / 1e9
     print(f"data: {dataset.root}, {num_frames} of {len(dataset)} frames ({duration:.1f} s)")
     stems = prepare_dataset(dataset, num_frames, out_dir / "dataset",
@@ -714,16 +829,18 @@ def run_sequence(args: argparse.Namespace) -> bool:
 
     # --- front end ----------------------------------------------------------------
     overrides = []
-    if args.frontend == "disk":
+    learned = args.frontend != "klt"
+    if learned:
         if args.tracks_from:
             info["frontend"] = reuse_tracks(Path(args.tracks_from), stems, num_frames, out_dir)
         else:
             info["frontend"] = run_frontend(args, dataset, rig, num_frames, stems, out_dir)
         save_info()
         pixel_sigma = 1.5 if args.pixel_sigma is None else args.pixel_sigma
+        # a fixed cap per cell: every track of the front end is used
         overrides += ["feature_tracker.min_features_per_cell=0"]
     else:
-        info["frontend"] = {"frontend": "OpenVIO feature tracker (optical flow)"}
+        info["frontend"] = {"frontend": FRONTENDS["klt"]}
         pixel_sigma = args.pixel_sigma
         print("front end: OpenVIO's own feature tracker (optical flow)"
               + (", stereo match by optical flow" if stereo else ", monocular"))
@@ -733,7 +850,7 @@ def run_sequence(args: argparse.Namespace) -> bool:
 
     # --- estimator ----------------------------------------------------------------
     vio = run_vio(args, out_dir / "dataset", config_path, out_dir, num_frames,
-                  tracks=args.frontend == "disk", overrides=overrides)
+                  tracks=learned, overrides=overrides)
     info["openvio"] = vio
     save_info()
     init = vio["initialized_image"]
@@ -744,13 +861,35 @@ def run_sequence(args: argparse.Namespace) -> bool:
         print(f"vio stopped at image {vio['stopped']['image']}: {vio['stopped']['reason']}")
     ext = vio["external_tracks"]
     if ext:
-        used = ext.get("used", 0) / max(ext.get("images", 1), 1)
-        print(f"tracks used by OpenVIO per image: {used:.1f} of {ext.get('camera0', 0) / max(ext.get('images', 1), 1):.1f} "
-              f"given; camera-1 pixels accepted: {ext.get('camera1_used', 0)} of {ext.get('camera1', 0)}")
+        images = max(ext.get("images", 1), 1)
+        print(f"tracks used by OpenVIO per image: {ext.get('used', 0) / images:.1f} of "
+              f"{ext.get('camera0', 0) / images:.1f} given; camera-1 pixels accepted: "
+              f"{ext.get('camera1_used', 0)} of {ext.get('camera1', 0)}")
+    if vio["map_points"] is not None:
+        print(f"reconstruction.ply: {vio['map_points']} points with intensity colors")
+
+    # --- latency table (also for a run without a trajectory) -----------------------
+    front = info["frontend"]
+    rows = reports.write_latency(
+        out_dir / "latency.csv", num_frames, front.get("mean_stage_ms") or {}, vio["stage_ms"],
+        vio["wall_s"], front.get("utilization"), vio["utilization"], info["machine"]["cpu_count"])
+    reports.print_latency(rows)
 
     trajectory = out_dir / "trajectory_tum.txt"
     if not trajectory.is_file() or trajectory.stat().st_size == 0:
         raise RuntimeError(f"OpenVIO wrote no poses (see {out_dir / 'openvio.log'})")
+
+    # --- IMU biases and corrections ---------------------------------------------------
+    imu = reports.imu_report(out_dir / "frames.csv", out_dir / "openvio.log", out_dir)
+    info["imu"] = imu
+    if imu:
+        c = imu["corrections"]
+        print(f"IMU: gyroscope bias {imu['gyro_bias_norm']['last']:.4f} deg/s (change over the run "
+              f"{imu['gyro_bias_norm']['change']:+.4f}), accelerometer bias {imu['accel_bias_norm']['last']:.4f} "
+              f"m/s^2 ({imu['accel_bias_norm']['change']:+.4f}); time offset {imu['time_offset_ms']['last']:.3f} ms"
+              + (f"; extrinsics corrected by {np.linalg.norm(c['extrinsic_rotation_deg']):.4f} deg, "
+                 f"{np.linalg.norm(c['extrinsic_translation_cm']):.4f} cm"
+                 if "extrinsic_rotation_deg" in c and "extrinsic_translation_cm" in c else ""))
 
     # --- evaluation -----------------------------------------------------------------
     info["result"] = evaluate_run(args, rig, out_dir, num_frames, dataset)
@@ -762,19 +901,20 @@ def run_sequence(args: argparse.Namespace) -> bool:
 def main() -> None:
     args = parse_args()
     failed = []
-    for tag in args.tags or [None]:
+    tags = [None] if args.explicit else args.tags
+    for tag in tags:
         if tag:
-            print(f"\n=== {tag}")
+            print(f"\n=== {args.dataset} {tag} {args.frontend}")
         try:
             if not run_sequence(resolve_paths(args, tag)):
                 failed.append(tag or "sequence")
         except Exception:
-            if len(args.tags) <= 1:
+            if len(tags) <= 1:
                 raise
             traceback.print_exc()
             failed.append(tag)
     if failed:
-        raise SystemExit(f"FAILED (OpenVIO did not finish): {' '.join(failed)}")
+        raise SystemExit(f"FAILED: {' '.join(str(t) for t in failed)}")
 
 
 if __name__ == "__main__":

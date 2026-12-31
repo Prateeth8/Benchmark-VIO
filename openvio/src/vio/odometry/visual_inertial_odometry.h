@@ -68,6 +68,16 @@ struct FrameReport {
   InitializerResult initialization;             // Last initialization attempt
 };
 
+// Wall time spent in the stages of ProcessImage(), summed over the images [s]
+struct StageTimes {
+  double tracking = 0.0;         // Feature tracker (optical flow and detection, or the external tracks)
+  double landmark_search = 0.0;  // Lost landmarks searched at their predicted pixels
+  double initialization = 0.0;   // Startup calibration and initializer (until initialized)
+  double stereo = 0.0;           // Camera-1 match (optical flow, or the check of the external pixels)
+  double estimator = 0.0;        // Estimator update and landmark patches
+  int images = 0;
+};
+
 class VisualInertialOdometry {
  public:
   explicit VisualInertialOdometry(const VisualInertialOdometryOptions& options);
@@ -100,6 +110,7 @@ class VisualInertialOdometry {
   const FrameReport& report() const { return report_; }
   const Estimator& estimator() const { return estimator_; }
   const FeatureTracker& feature_tracker() const { return feature_tracker_; }
+  const StageTimes& stage_times() const { return stage_times_; }
   const LandmarkTracker& landmark_tracker() const { return landmark_tracker_; }
   const std::string& failure() const { return estimator_.failure(); }
 
@@ -113,6 +124,7 @@ class VisualInertialOdometry {
   std::shared_ptr<Frame> previous_;                          // Previous frame (tracking)
   InitializerResult init_result_;                            // Last initialization attempt
   FrameReport report_;
+  StageTimes stage_times_;
 };
 
 }  // namespace vio

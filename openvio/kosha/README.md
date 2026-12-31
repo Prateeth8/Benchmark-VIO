@@ -1,165 +1,243 @@
-# OpenVIO with the Kosha learned front end
+# OpenVIO with six front ends
 
-[OpenVIO](https://github.com/93won/openvio) (upstream `997de9b`) with the first
-front end of [Basalt-VIO-Kosha](https://github.com/Prateeth8/Basalt-VIO-Kosha)
-in place of its optical-flow feature tracker: **DISK** keypoints, **LightGlue**
-matching (both from kornia) and **MAGSAC++** outlier rejection, run on the
-LaMAria sequences `R_01_easy`, `R_02_easy` and `R_03_easy`.
+[OpenVIO](https://github.com/93won/openvio) (upstream `997de9b`) run with its
+own feature tracker and with five learned front ends in its place, on LaMAria,
+TUM-VI, EuRoC MAV and Ego4D.
 
 **Status: written on a machine without a compiler or a GPU. Nothing here has
-been built or run yet; only the syntax of the Python and shell files was
-checked.** The smoke test below is the first real test, and it is written to
-say which stage fails.
+been built or run, neither locally nor on the pod. The Python and shell files
+were parse-checked; the C++ was only read.** The smoke test below is the first
+real test and reports per front end what fails.
 
-```
-cam0, cam1 ─> preprocessing ─> DISK ─> LightGlue ─> MAGSAC++ ─> tracks/<image>.bin
-              (CLAHE,          (keypoints)  (previous image,   (essential      id, camera, x, y
-               bilateral,                    cam0 -> cam1)      matrix)              │
-               unsharp mask)   + optical flow for unmatched tracks                   │
-               + SGBM dense stereo for the cam1 pixels LightGlue misses              ▼
-IMU ──────────────────────────────────────────────────────────> vio odometry --tracks_path tracks
-cam0 image (patches of lost landmarks) ───────────────────────>   OpenVIO estimator (C++)
-                                                                       │
-                                              trajectory_tum.txt ──> evaluation against ground truth
-```
+| | `--frontend` | Front end | Networks from |
+|---|---|---|---|
+| a | `klt` | OpenVIO's own optical-flow tracker (original baseline) | - |
+| b | `disk` | DISK keypoints + LightGlue matching, no outlier rejection | kornia |
+| c | `eloftr` | Efficient LoFTR matches, no outlier rejection | [zju3dv/EfficientLoFTR](https://github.com/zju3dv/EfficientLoFTR) |
+| d | `disk_magsac` | DISK + LightGlue + MAGSAC++ | kornia, OpenCV |
+| e | `eloftr_oanet` | Efficient LoFTR + OANet | EfficientLoFTR, [zjhthu/OANet](https://github.com/zjhthu/OANet) |
+| f | `disk_raft` | DISK keypoints tracked by RAFT optical flow | kornia, [princeton-vl/RAFT](https://github.com/princeton-vl/RAFT) |
 
-## Quick start (RunPod GPU pod)
+| `--dataset` | Sequences | Source on the pod | Calibration | Ground truth |
+|---|---|---|---|---|
+| `lamaria` | `R_01_easy`, `R_03_easy` | `/workspace/prateeth/lamaria/data/training/<tag>` | `calibration.json` of the sequence | `gt/pose_gt.txt` |
+| `tumvi` | `corridor1` ... `corridor6` | `/workspace/prateeth/tum-vi-v1-data/dataset-corridor<i>_512_16.bag` | OpenVIO's `config/tum_vi_stereo.yaml` | motion capture topic of the bag (start and end of a corridor sequence only) |
+| `euroc` | `MH_01_easy` ... `MH_05_difficult` | `/workspace/prateeth/Euroc-Mav-Hall/machine_hall.zip` | OpenVIO's `config/euroc_stereo.yaml` | `state_groundtruth_estimate0` |
+| `euroc_calib` | the calibration sequences that have IMU data | `/workspace/prateeth/Euroc-Mav-Hall/calibration_datasets.zip` | `config/euroc_stereo.yaml` | none |
+| `ego4d` | every prepared clip | video + IMU csv you name | `openvio.yaml` you write per clip | none |
 
-```bash
-git clone -b openvio-disk-lightglue https://github.com/Prateeth8/Benchmark-VIO.git /root/Benchmark-VIO
-bash /root/Benchmark-VIO/openvio/kosha/scripts/setup_pod.sh   # packages, .venv (pip upgraded), build
-
-source /root/Benchmark-VIO/openvio/.venv/bin/activate
-cd /root/Benchmark-VIO/openvio/kosha
-bash scripts/run_benchmark.sh smoke     # 400 frames of R_01_easy, checks every stage
-bash scripts/run_benchmark.sh small     # the first 1000 frames of R_01_easy
-bash scripts/run_benchmark.sh full      # R_01_easy, R_02_easy, R_03_easy against the ground truth
-```
-
-`BASELINE=1 bash scripts/run_benchmark.sh full` also runs OpenVIO's own tracker
-with the same configuration, and the table at the end shows both.
-
-Input is read from `/workspace/prateeth/lamaria/data/training/<tag>/` with
-`cam0`, `cam1`, `imu0`, `calibration.json` and `gt/pose_gt.txt`, the folders
-Basalt-VIO-Kosha reads (`DATA_ROOT`). Results go to
-`/workspace/prateeth/lamaria/benchmark-vio-out/openvio/<tag>/<stage>_<date_time>/`
-(`OUTPUT_ROOT`, `RUN_NAME`). One sequence by hand:
+## Commands on the pod
 
 ```bash
-python run_openvio.py R_01_easy --max-frames 1000
-python run_openvio.py R_01_easy --frontend klt                  # OpenVIO's own tracker
-python run_openvio.py R_02_easy --tracks-from <earlier run>     # other estimator settings, same tracks
-python run_openvio.py R_01_easy --vio-set estimator.max_landmarks=100
+# 1. clone (its own folder: other modules use /root/Benchmark-VIO)
+mkdir -p /root/openvio
+git clone -b openvio-disk-lightglue https://github.com/Prateeth8/Benchmark-VIO.git /root/openvio/Benchmark-VIO
+
+# 2. system packages, python3 environment /root/openvio/venv (pip upgraded, requirements installed),
+#    OpenVIO build, repositories + weights of Efficient LoFTR / OANet / RAFT, Kalibr sources
+bash /root/openvio/Benchmark-VIO/openvio/kosha/scripts/setup_pod.sh
+
+# the same by hand, if you prefer:
+#   python3 -m venv /root/openvio/venv && source /root/openvio/venv/bin/activate
+#   python -m pip install --upgrade pip
+#   python -m pip install -r /root/openvio/Benchmark-VIO/openvio/kosha/requirements.txt
+#   (setup_pod.sh then skips the environment and does the packages, the build and the weights)
+
+source /root/openvio/venv/bin/activate
+cd /root/openvio/Benchmark-VIO/openvio/kosha
+
+# 3. datasets -> ASL folders under /workspace/prateeth/benchmark-vio-data (once; LaMAria is used in place)
+python prepare_data.py tumvi          # the six corridor bags
+python prepare_data.py euroc          # machine_hall.zip
+python prepare_data.py euroc_calib    # calibration_datasets.zip
+
+# 4. first test: 400 frames of LaMAria R_01_easy with each of the six front ends
+bash scripts/run_benchmark.sh smoke
+
+# 5. the benchmark: every front end on every sequence
+bash scripts/run_benchmark.sh lamaria        # R_01_easy, R_03_easy
+bash scripts/run_benchmark.sh tumvi          # corridor1 ... corridor6
+bash scripts/run_benchmark.sh euroc          # MH_01 ... MH_05
+bash scripts/run_benchmark.sh euroc_calib    # EuRoC calibration sequences (no ground truth)
+bash scripts/run_benchmark.sh ego4d          # after the Ego4D steps below
+# or all five, one after the other, into one result folder:
+RUN_NAME=benchmark1 bash scripts/run_benchmark.sh all
 ```
 
-## What was changed in OpenVIO
+One run by hand, and the options of the matrix script:
 
-`vio odometry` (and `vio gui`) take three new flags; without them OpenVIO runs
-as before.
+```bash
+python run_openvio.py --dataset tumvi corridor1 --frontend eloftr_oanet
+python run_openvio.py --dataset euroc MH_01_easy --frontend disk_raft --max-frames 1000
+FRONTENDS="klt disk_magsac" SEQUENCES="corridor1 corridor2" bash scripts/run_benchmark.sh tumvi
+EXTRA="--stereo none" bash scripts/run_benchmark.sh euroc
+python scripts/summarize.py /workspace/prateeth/benchmark-vio-out/openvio/benchmark1    # tables again
+```
+
+If the smoke test or the setup fails, send `openvio/setup.log` or
+`<result folder>/logs/lamaria_<frontend>.log`.
+
+## Outputs
+
+Results go to `/workspace/prateeth/benchmark-vio-out/openvio/<run-name>/`
+(`OUTPUT_ROOT`): `summary.md` and `summary.csv` for all runs, `logs/`, and per
+run `<dataset>/<sequence>/<frontend>/`:
+
+| Asked for | File | Content |
+|---|---|---|
+| a) errors | `metrics.csv` | ATE [m], APE rotation [deg], RTE [m], RRE [deg]: rmse, mean, median, std, min, max. The evaluation of Basalt-VIO-Kosha (`evaluation.py`, unchanged): estimate interpolated at the ground-truth times, SE(3) alignment, relative errors over 1 s. |
+| b) IMU | `imu_report.csv`, `imu_bias_plot.png` | Gyroscope and accelerometer bias OpenVIO estimates (first, last, mean, std, min, max, change), and its online corrections: camera-IMU time offset, rotation and translation of the camera-IMU extrinsics away from the calibration. |
+| c) plots | `trajectory_plot.png` | Estimate against ground truth in x-z, y-z, x-y and 3D. Without ground truth: the estimate alone. |
+| d) map | `reconstruction.ply` | Last position of every track the estimator triangulated and used, and of its landmarks, with the image intensity at the point as red = green = blue (the cameras are monochrome). World frame of the estimate. |
+| e) latency | `latency.csv` | Milliseconds per frame and share of every module: image loading, preprocessing, the stages of the front end, and in OpenVIO tracking, landmark search, initialization, stereo, estimator, other. Per phase: CPU cores in use (mean, max, of those available) and GPU utilization and memory, sampled once a second. |
+
+Also `openvio_config.yaml`, `frames.csv` (estimator state per image),
+`frame_stats.csv` (front end per frame), `tracks/`, `openvio.log`,
+`trajectory_tum.txt`, `estimate.txt`, `run_info.json`. Every run prints which
+part of the sequence the estimate covers: a run that stops early has a small
+ATE over a short piece.
+
+## How the front ends feed OpenVIO
+
+```
+cam0, cam1 ─> preprocessing ─> front end b-f (Python, GPU) ─> tracks/<image>.bin   id, camera, x, y
+IMU, cam0 image ─────────────> vio odometry --tracks_path tracks --map_path ... (OpenVIO estimator, C++)
+                                        └─> trajectory, frames.csv, reconstruction.ply ─> evaluation, reports
+```
+
+`vio` takes four new flags; without them OpenVIO runs as before (front end a).
 
 | Flag | Meaning |
 |---|---|
-| `--tracks_path DIR` | External front end: the features of every image are read from `DIR/<image name>.bin` instead of being tracked by optical flow. |
+| `--tracks_path DIR` | The features of every image come from `DIR/<image name>.bin` (little-endian `int32 track id, int32 camera, float32 x, float32 y`; camera 1 is the pixel of the same point in the second camera) instead of the optical flow. |
 | `--max_images N` | Process the first N images. |
-| `--frames_path FILE` | One CSV line per image with a state: counts, position, velocity, biases, time offset. |
+| `--frames_path FILE` | One CSV line per image with a state. |
+| `--map_path FILE` | The PLY map. |
 
-A track file holds little-endian records of `int32 track id, int32 camera,
-float32 x, float32 y`. One id is one point across images; `camera` 1 is the
-pixel of the same point in the second camera.
+C++ changes: `feature_tracker.{h,cc}` (`SetExternalFeatures`,
+`CheckExternalStereo`; `TrackFeatures` and `MatchStereo` untouched),
+`visual_inertial_odometry.{h,cc}` (optional tracks, stage times),
+`odometry_pipeline.{h,cc}` (track files, map, CSV, summary lines), `vio.cc`
+(flags). The frame is filled as the feature tracker fills it, so OpenVIO's
+landmark search, initializer and estimator run unchanged on the learned
+tracks.
 
-| File | Change |
-|---|---|
-| `src/vio/feature/feature_tracker.{h,cc}` | `SetExternalFeatures()` fills the frame from the tracks in place of `TrackFeatures()`: a track continues the feature of the previous frame with the same external id (track length + 1), any other track gets a new id; pixels outside the trackable region are dropped, then the per-cell cap applies; the losses are recorded with their reason. `CheckExternalStereo()` takes the camera-1 pixels in place of `MatchStereo()` and applies its two checks (distance to the epipolar plane, both rays meet in front of the cameras). `TrackFeatures()` and `MatchStereo()` are untouched. |
-| `src/vio/odometry/visual_inertial_odometry.{h,cc}` | `ProcessImage()` takes optional tracks and calls the two functions above. Landmark search, initialization and the estimator are unchanged. |
-| `src/vio/pipeline/odometry_pipeline.{h,cc}` | Reads the track file of every image, `--max_images`, `--frames_path`, a summary line `External tracks: ...`. The camera-1 images are not read with track files. |
-| `src/vio/apps/vio.cc` | The three flags. |
+All learned front ends share: preprocessing (CLAHE, bilateral filter, unsharp
+mask; `--no-preprocess`), a new track on the best point of every 40 px cell
+without one (`--grid-size`), and stereo pixels from rectification + SGBM (b
+and d also from LightGlue). They read the camera rig from the run's
+`openvio_config.yaml` (`cameras.py`: pinhole with radial-tangential distortion,
+equidistant fisheye), so the front end and the estimator use one calibration.
 
-Because the frame is filled the same way, OpenVIO's landmark search works on
-the learned tracks: a landmark whose track the front end ends is searched at
-its predicted pixel by patch correlation, as with the optical-flow tracker. A
-landmark found that way is found again by the search in every later image (the
-track files do not know about it), not by optical flow. `--vio-set
-estimator.landmark_dormant_time=0` turns the search off.
+- **b, d** `frontend.py`: the `--frontend disk` of Basalt-VIO-Kosha. Tracks
+  LightGlue does not match are followed by optical flow for up to 10 frames
+  (`--no-klt`). d fits an essential matrix with MAGSAC++ (1.5 px,
+  `--magsac-px`) and drops the outliers; b keeps everything. b and d differ in
+  nothing else.
+- **c, e** `frontend_loftr.py`: version 4 of Basalt-VIO-Kosha. A track moves by
+  the median displacement of the Efficient LoFTR matches around it and is
+  refined by optical flow. e lets OANet propose the inliers, fits the
+  essential matrix to them and decides with a threshold in pixels (MAGSAC++
+  on frames where OANet keeps under half); c keeps everything. Efficient
+  LoFTR is loaded from the authors' repository as its README shows
+  (`eloftr.py`), not from the Hugging Face port Basalt-VIO-Kosha uses.
+  `oanet.py` is `core/oan.py` of the OANet repository with two changes it
+  needs on current PyTorch (`torch.linalg.eigh` for the removed
+  `torch.symeig`, no hard-coded `.cuda()`); it loads the authors' checkpoint.
+- **f** `frontend_raft.py` (new): RAFT gives the dense flow in both
+  directions; a track moves by the forward flow at its position and is kept
+  when the backward flow returns it to within 1 px. New tracks start on DISK
+  keypoints. No geometric outlier rejection. RAFT is loaded from the authors'
+  repository as its `demo.py` does.
 
-## The front end
+## Datasets
 
-`kosha_openvio/frontend.py` is `kosha_vio/frontend.py` of Basalt-VIO-Kosha
-(its `--frontend disk`), with `klt.py`, `stereo.py` and `preprocess.py`,
-copied unchanged. Per frame:
+`prepare_data.py` converts to ASL folders; `kosha_openvio/datasets.py` holds
+the paths (`LAMARIA_ROOT`, `TUMVI_BAGS`, `EUROC_ZIPS`, `PREPARED_ROOT`).
 
-1. CLAHE, noise-adaptive bilateral filter, unsharp mask (`--no-preprocess`).
-2. DISK detects up to 1024 keypoints in cam0 (`--max-detections`).
-3. LightGlue matches the active tracks of the previous frame to them.
-4. Tracks LightGlue does not match are followed by optical flow for up to 10
-   frames (`--no-klt` turns this off: the front end of versions 1-2).
-5. MAGSAC++ fits an essential matrix to matches and flow tracks together
-   (1.5 px, `--magsac-px`; twice that on sudden motion) and removes outliers.
-6. A new track starts on the best detection of every 40 px cell without a
-   track (`--grid-size`).
-7. Stereo (`--stereo both|sgbm|lightglue|none`): the cam1 pixel of a track
-   comes from LightGlue, or from rectification + SGBM where LightGlue has no
-   match. On Aria the cameras point 75 degrees apart, so only tracks in the
-   shared strip get one.
+- **TUM-VI.** The bags are read with the `rosbags` package, no ROS. Topics are
+  found by message type: the two image topics become cam0 and cam1 (16-bit
+  images are stored as 8-bit, the high byte), the IMU topic `imu0`, the pose
+  topic `gt/pose_gt.txt`. The calibrated TUM-VI bags have the motion capture
+  in the IMU frame on the IMU clock. If yours are the raw bags, the
+  conversion says so (the times do not overlap) and there are no error
+  metrics; convert again with `TUMVI_MOCAP_OFFSET_NS=<offset from the TUM-VI
+  page>` or use the calibrated bags.
+- **EuRoC.** The archives hold one zip per sequence; they are unpacked, bags
+  are skipped. `euroc_calib` runs every calibration sequence that has
+  `imu0/data.csv`. They have no ground truth, so those runs give trajectory,
+  map, latency and the IMU / online-calibration report, not errors.
+- **LaMAria.** Used in place, as before (`calibration.py`,
+  `configs/lamaria.yaml`).
 
-## Calibration
+### Ego4D
 
-`kosha_openvio/calibration.py` reads the LaMAria pinhole `calibration.json`
-(or a `basalt_calib.json` of Basalt-VIO-Kosha) and writes
-`openvio_config.yaml` per run:
+Not runnable yet, for three reasons that code cannot fix:
 
-- `camera`, `camera1`: `PINHOLE_RADTAN` with zero distortion (the ASL images
-  are undistorted), `fx fy cx cy` and the image size from the file.
-- `rig.imu_from_camera`, `rig.imu_from_camera1`: `T_b_s` of the cameras. The
-  body frame is the right IMU, so this is `T_imu_cam`, the same reading as in
-  Basalt-VIO-Kosha. Checked against `R_01_easy`: 75.2 degrees between the
-  optical axes, 13.8 cm baseline.
-- `imu`: `--imu-noise openvio` (default) uses the noise OpenVIO ships for a
-  hand-held consumer IMU (`config/tum_vi.yaml`); `kosha` the model of
-  Basalt-VIO-Kosha; `datasheet` the densities of the file.
-- The method settings come from `configs/lamaria.yaml`: the values of
-  OpenVIO's `config/tum_vi_stereo.yaml` with the pixel thresholds converted to
-  this image scale. OpenVIO estimates the camera-IMU time offset and
-  extrinsics online, starting from these values.
+1. No path was given. `prepare_data.py ego4d --video <uid>.mp4 --imu
+   <uid>.csv --name <clip> [--max-seconds 120] [--scale 0.5]` writes
+   `$PREPARED_ROOT/ego4d/<clip>/` (grayscale frames with the video's time
+   stamps; IMU from the columns `canonical_timestamp_ms, gyro_x..z,
+   accl_x..z` of the Ego4D csv). The IMU units are not documented by Ego4D;
+   the script assumes rad/s and m/s^2 and warns when the median accelerometer
+   norm is not near 9.8.
+2. Ego4D has no camera intrinsics, no camera-IMU extrinsics, and states that
+   its IMU is uncalibrated. Copy `configs/ego4d_template.yaml` to
+   `<clip>/openvio.yaml` and fill in the three marked entries for the camera
+   that recorded the clip. With the placeholder values `vio` starts but the
+   trajectory means nothing.
+3. Ego4D has no ground-truth trajectory, so there are no ATE / RTE / RRE /
+   APE-R values for it; the other outputs are written.
 
-The IMU samples of the ASL folders are raw (no factory rectification). OpenVIO
-estimates the biases; `--imu-intrinsics imu_intrinsics.json` applies the file
-written by `check_calibration.py` of Basalt-VIO-Kosha.
+### Camera-IMU calibration
 
-## Evaluation
+`scripts/get_weights.sh` clones [Kalibr](https://github.com/ethz-asl/kalibr)
+into `third_party/kalibr`. Kalibr needs ROS (Noetic, Ubuntu 20.04) or its
+Docker image, neither of which the pod has, so it is pulled but not built. On
+a machine with it, the EuRoC calibration bags give the camera chain and the
+camera-IMU extrinsics:
 
-`kosha_openvio/evaluation.py` is the file of Basalt-VIO-Kosha, unchanged, and
-`run_openvio.py` calls it the same way: the estimate is interpolated at the
-ground-truth time stamps, aligned with SE(3) (`--align sim3` adds scale), and
-ATE, APE rotation, RTE and RRE over 1 s are written to `metrics.csv` with
-rmse, mean, median, std, min, max. The sensor the ground truth refers to (cam0
-or IMU) is detected as there. `trajectory_plot.png` shows estimate and ground
-truth. The run also prints which part of the sequence the estimate covers: a
-run that stops early has a small ATE over a short piece.
+```bash
+rosrun kalibr kalibr_calibrate_cameras --bag cam_april.bag --topics /cam0/image_raw /cam1/image_raw \
+    --models pinhole-radtan pinhole-radtan --target april_6x6.yaml
+rosrun kalibr kalibr_calibrate_imu_camera --bag imu_april.bag --cam camchain.yaml \
+    --imu imu_adis16448.yaml --target april_6x6.yaml
+```
+
+What does run on the pod: OpenVIO estimates the camera-IMU time offset and
+extrinsics online, starting from the configuration, and `imu_report.csv`
+lists how far it moved them. On the `euroc_calib` sequences that is a check
+of the EuRoC calibration against the calibration data.
 
 ## Settings that are guesses until the first runs
 
-- `estimator.pixel_sigma` and `initializer.pixel_sigma` are set to 1.5 px for
-  the learned tracks (`--pixel-sigma`); OpenVIO uses 1.0 for sub-pixel optical
-  flow. Basalt-VIO-Kosha doubled Basalt's value for the same reason.
-- The number of tracks is set by the front end, not by OpenVIO's
-  `feature_tracker.max_features` (200, and 50 while initializing). In the
-  version 1 run of Basalt-VIO-Kosha on `R_02_easy` the front end gave about
-  165 tracks per frame, before the optical-flow continuation was added. Fewer
-  tracks: a larger `--grid-size`.
-- `configs/lamaria.yaml` was not tuned on LaMAria.
+- `estimator.pixel_sigma` and `initializer.pixel_sigma` are 1.5 px for the
+  learned front ends (`--pixel-sigma`); OpenVIO uses 1.0 for its tracker.
+- EuRoC and TUM-VI use OpenVIO's own method settings unchanged. One of them
+  matters for the learned front ends: `landmark_tracker.loss_reasons` is 42 for
+  EuRoC, which does not search a landmark again after the front end ends its
+  track, and 43 for TUM-VI and LaMAria, which does.
+- `configs/lamaria.yaml` (TUM-VI values rescaled) was not tuned on LaMAria.
+- RAFT runs 12 iterations (`--raft-iters`); Efficient LoFTR runs in full
+  precision.
 
 ## Layout
 
 ```
-run_openvio.py             one sequence: tracks -> vio -> evaluation
+run_openvio.py             one or more sequences: tracks -> vio -> evaluation and reports
+prepare_data.py            TUM-VI bags, EuRoC zips, Ego4D video -> ASL folders
 kosha_openvio/
-  frontend.py klt.py stereo.py preprocess.py   front end (from Basalt-VIO-Kosha)
-  dataset.py evaluation.py plotting.py         reader, metrics, plot (from Basalt-VIO-Kosha)
-  calibration.py           LaMAria calibration -> rig for the front end, OpenVIO YAML
-  tracks_io.py             track files
-configs/lamaria.yaml       method settings for OpenVIO
-scripts/setup_pod.sh       packages, Python environment, build
-scripts/run_benchmark.sh   smoke / small / full / all
-scripts/summarize.py       table of the runs
+  frontend.py klt.py stereo.py preprocess.py       b, d (from Basalt-VIO-Kosha; MAGSAC++ switch added)
+  frontend_loftr.py semidense.py oanet.py          c, e (from Basalt-VIO-Kosha; verifier "none" added)
+  eloftr.py                                        Efficient LoFTR through the authors' repository
+  frontend_raft.py                                 f
+  cameras.py calibration.py datasets.py            rig of an OpenVIO config, LaMAria calibration, datasets
+  dataset.py evaluation.py plotting.py             reader, metrics, plot (from Basalt-VIO-Kosha)
+  reports.py tracks_io.py                          IMU report, latency and utilization; track files
+configs/lamaria.yaml  configs/ego4d_template.yaml
+scripts/setup_pod.sh       packages, python3 environment, build, weights
+scripts/get_weights.sh     repositories and weights (Efficient LoFTR, OANet, RAFT), Kalibr sources
+scripts/run_benchmark.sh   smoke / small / <dataset> / all
+scripts/summarize.py       summary.md, summary.csv
 requirements.txt
 ```

@@ -3,3 +3,5 @@ build_ros/
 __pycache__/
 .venv/
 setup.log
+third_party/
+weights/

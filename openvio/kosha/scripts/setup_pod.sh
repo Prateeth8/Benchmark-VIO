@@ -1,31 +1,34 @@
 #!/usr/bin/env bash
 # One-time setup on a RunPod GPU pod (Ubuntu 22.04 or newer, root):
 #
-#   git clone -b openvio-disk-lightglue https://github.com/Prateeth8/Benchmark-VIO.git /root/Benchmark-VIO
-#   bash /root/Benchmark-VIO/openvio/kosha/scripts/setup_pod.sh
+#   mkdir -p /root/openvio
+#   git clone -b openvio-disk-lightglue https://github.com/Prateeth8/Benchmark-VIO.git /root/openvio/Benchmark-VIO
+#   bash /root/openvio/Benchmark-VIO/openvio/kosha/scripts/setup_pod.sh
 #
-#   1. system packages (compiler, CMake, OpenCV, Eigen, libpng, BLAS/LAPACK),
-#   2. Python environment <repo>/openvio/.venv: created, pip upgraded,
-#      requirements installed, DISK and LightGlue weights downloaded,
-#   3. OpenVIO -> <repo>/openvio/build/bin/vio (Ceres and spdlog are in thirdparty/).
+#   1. system packages (compiler, CMake, OpenCV, Eigen, libpng, BLAS/LAPACK, unzip, wget),
+#   2. Python environment /root/openvio/venv: created with python3, pip upgraded, requirements installed,
+#      DISK and LightGlue weights downloaded (kornia),
+#   3. OpenVIO -> <repo>/openvio/build/bin/vio (Ceres and spdlog are in thirdparty/),
+#   4. repositories and weights of Efficient LoFTR, OANet and RAFT, and the Kalibr sources
+#      (scripts/get_weights.sh; a failed download there does not undo steps 1-3).
 #
 # Every step is skipped when its result exists, so the script can be run again
 # after a failure. The full log is <repo>/openvio/setup.log.
 #
 # Environment variables:
-#   VENV       Python environment     (default <repo>/openvio/.venv)
+#   VENV       Python environment     (default /root/openvio/venv)
 #   BUILD_DIR  OpenVIO build folder   (default <repo>/openvio/build, where run_openvio.py looks for bin/vio)
 #   JOBS       parallel compile jobs  (default: number of CPUs, at most 16)
 #   REBUILD=1  configure and build OpenVIO again
 #
 # Note: RunPod wipes /root when a pod restarts. The clone, the environment and
-# the build then have to be made again (about ten minutes); data and results
-# live under /workspace.
+# the build then have to be made again (about ten minutes); data, weights and
+# results live under /workspace.
 set -euo pipefail
 
 KOSHA="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPENVIO="$(cd "$KOSHA/.." && pwd)"
-VENV="${VENV:-$OPENVIO/.venv}"
+VENV="${VENV:-/root/openvio/venv}"
 BUILD_DIR="${BUILD_DIR:-$OPENVIO/build}"
 CPUS="$(nproc)"
 JOBS="${JOBS:-$(( CPUS > 16 ? 16 : CPUS ))}"
@@ -39,11 +42,11 @@ echo "jobs:        $JOBS"
 SUDO=""
 [ "$(id -u)" -eq 0 ] || SUDO="sudo"
 
-echo "==> 1/3 system packages"
+echo "==> 1/4 system packages"
 export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update
 $SUDO apt-get install -y --no-install-recommends \
-  ca-certificates git build-essential cmake pkg-config \
+  ca-certificates git build-essential cmake pkg-config unzip wget \
   python3 python3-venv python3-dev python3-pip \
   libopencv-dev libpng-dev libeigen3-dev \
   libgoogle-glog-dev libgflags-dev libblas-dev liblapack-dev
@@ -56,8 +59,9 @@ if [ "$(printf '%s\n' 3.4 "$eigen" | sort -V | head -n 1)" != "3.4" ]; then
 fi
 echo "Eigen $eigen, OpenCV $(pkg-config --modversion opencv4 2>/dev/null || echo '?'), $(cmake --version | head -n 1)"
 
-echo "==> 2/3 Python environment"
+echo "==> 2/4 Python environment"
 if [ ! -x "$VENV/bin/python" ]; then
+  mkdir -p "$(dirname "$VENV")"
   python3 -m venv "$VENV"
 fi
 # shellcheck disable=SC1091
@@ -84,25 +88,30 @@ print("DISK and LightGlue weights: ok")
 PYEOF
 )
 
-echo "==> 3/3 OpenVIO"
+echo "==> 3/4 OpenVIO"
 if [ "${REBUILD:-0}" = 1 ] || [ ! -x "$BUILD_DIR/bin/vio" ]; then
   # TBB and SuiteSparse off, as in OpenVIO's own build.sh (the bundled Ceres then needs neither)
   cmake -S "$OPENVIO" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DTBB_FOUND=FALSE -DSUITESPARSE=OFF
   cmake --build "$BUILD_DIR" --target vio_main -j "$JOBS"
 fi
-if ! "$BUILD_DIR/bin/vio" help | grep -q -- "--tracks_path"; then
-  echo "$BUILD_DIR/bin/vio does not know --tracks_path: it was built from other sources." >&2
+if ! "$BUILD_DIR/bin/vio" help | grep -q -- "--map_path"; then
+  echo "$BUILD_DIR/bin/vio does not know --map_path: it was built from older sources." >&2
   echo "Run again with REBUILD=1." >&2
   exit 1
 fi
 echo "vio: $BUILD_DIR/bin/vio"
 
+echo "==> 4/4 repositories and weights of Efficient LoFTR, OANet, RAFT"
+WEIGHTS_NOTE=""
+PYTHON="$VENV/bin/python" bash "$KOSHA/scripts/get_weights.sh" \
+  || WEIGHTS_NOTE=" EXCEPT some weights (see the list above, then run scripts/get_weights.sh again)"
+
 cat <<EOF
 
-Setup finished. Next:
+Setup finished$WEIGHTS_NOTE. Next:
   source $VENV/bin/activate
   cd $KOSHA
-  bash scripts/run_benchmark.sh smoke     # 400 frames of R_01_easy, checks every stage
-  bash scripts/run_benchmark.sh small     # 1000 frames of R_01_easy
-  bash scripts/run_benchmark.sh full      # R_01_easy, R_02_easy, R_03_easy against the ground truth
+  python prepare_data.py all                 # TUM-VI bags and EuRoC zips -> ASL folders (once)
+  bash scripts/run_benchmark.sh smoke        # 400 frames of LaMAria R_01_easy with every front end
+  bash scripts/run_benchmark.sh all          # every front end on every dataset
 EOF

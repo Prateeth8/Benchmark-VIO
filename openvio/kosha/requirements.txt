@@ -1,4 +1,4 @@
-# Python dependencies of the Kosha front end for OpenVIO (run on a CUDA machine).
+# Python dependencies of the Kosha front ends for OpenVIO (run on a CUDA machine).
 #
 #   pip install -r requirements.txt
 #
@@ -6,10 +6,20 @@
 # that wheel first, e.g.
 #   pip install torch --index-url https://download.pytorch.org/whl/cu124
 
-torch>=2.1                      # DISK / LightGlue inference
+torch>=2.1                      # DISK / LightGlue / Efficient LoFTR / OANet / RAFT inference
 kornia>=0.7.3                   # DISK detector, LightGlue matcher, bilateral filter, Gaussian blur
-opencv-python-headless>=4.8     # MAGSAC++ (cv2.USAC_MAGSAC), CLAHE, StereoSGBM, optical flow, image I/O
+opencv-python-headless>=4.8     # MAGSAC++ (cv2.USAC_MAGSAC), CLAHE, StereoSGBM, optical flow, image and video I/O
 numpy>=1.24
-scipy>=1.10                     # rotations for the trajectory evaluation
+scipy>=1.10                     # rotations for the evaluation, k-d tree of the semi-dense tracks, RAFT's utils
 tqdm>=4.66
-matplotlib>=3.7                 # trajectory plot
+matplotlib>=3.7                 # trajectory and IMU bias plots
+pyyaml>=6.0                     # reading the OpenVIO configuration (camera rig for the front ends)
+psutil>=5.9                     # CPU utilization for the latency table
+rosbags                          # TUM-VI: reading the ROS bags without ROS (prepare_data.py)
+gdown>=5.1                      # Efficient LoFTR and OANet weights from Google Drive (scripts/get_weights.sh)
+
+# imported by the Efficient LoFTR repository (third_party/EfficientLoFTR/src); its own requirements.txt pins
+# versions from 2021 that do not install with a current torch, so only what the model code imports is listed
+einops>=0.6
+yacs>=0.1.8
+loguru>=0.6
