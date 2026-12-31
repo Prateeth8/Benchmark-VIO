@@ -6,6 +6,7 @@ compare the trajectory with the ground truth.
     python run_openvins.py R_01_easy R_03_easy           several
     python run_openvins.py R_01_easy --max-frames 400    the first 400 frames
     python run_openvins.py R_01_easy --cameras 1         monocular
+    python run_openvins.py R_01_easy --frontend disk     DISK + LightGlue tracks in place of OpenVINS's KLT tracker
     python run_openvins.py --dataset euroc               EuRoC machine hall, MH_01 ... MH_05
     python run_openvins.py --dataset euroc MH_01_easy    one of them
     python run_openvins.py --dataset tumvi               TUM-VI: every corridor / room bag that is there
@@ -22,7 +23,11 @@ OpenVINS (ov_core, ov_init, ov_msckf) is built without ROS and is not changed:
 its own KLT tracker, initializer and MSCKF run. kosha_serial_msckf feeds it
 the image files and the IMU the way its ROS serial node does from a bag.
 
-Results: <output-root>/<run-name>/<dataset>/<sequence>/baseline/  (the files of openvio/kosha)
+--frontend disk (LaMAria): the front end of Basalt-VIO-Kosha (DISK keypoints, LightGlue matching, MAGSAC++; kornia)
+finds the tracks of every image first (kosha_openvins/disk_tracks.py, on the GPU), and kosha_serial_msckf gives
+them to OpenVINS in place of the points of its KLT tracker. Everything after the tracker is the same.
+
+Results: <output-root>/<run-name>/<dataset>/<sequence>/<baseline|disk>/  (the files of openvio/kosha)
     metrics.csv              ATE, APE rotation, RTE, RRE (rmse/mean/median/std/min/max)
     imu_report.csv           gyroscope / accelerometer bias over the run, and the online
     imu_bias_plot.png        corrections: camera-IMU time offset, extrinsic rotation and translation
@@ -59,7 +64,7 @@ OPENVINS = HERE.parent
 DEFAULT_LAMARIA_ROOT = "/workspace/prateeth/lamaria/data/training"
 DEFAULT_OUTPUT_ROOT = "/workspace/prateeth/benchmark-vio-out/openvins"
 LAMARIA_SEQUENCES = ["R_01_easy", "R_03_easy"]
-VARIANT = "baseline"
+VARIANTS = {"klt": "baseline", "disk": "disk"}  # --frontend -> name of the result folder
 
 
 def parse_args() -> argparse.Namespace:
@@ -82,6 +87,17 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--align", choices=["se3", "sim3"], default="se3")
     g.add_argument("--gt-max-gap-ms", type=float, default=200.0)
     g.add_argument("--relative-interval-s", type=float, default=1.0)
+
+    g = p.add_argument_group("front end")
+    g.add_argument("--frontend", choices=["klt", "disk"], default="klt",
+                   help="klt: OpenVINS's own KLT tracker (the baseline); disk: DISK + LightGlue + MAGSAC++ tracks "
+                        "(the front end of Basalt-VIO-Kosha) in place of it")
+    g.add_argument("--device", default=None, help="disk: cuda / cuda:0 / cpu (default: cuda when available)")
+    g.add_argument("--max-detections", type=int, default=1024, help="disk: DISK keypoints per image")
+    g.add_argument("--grid-size", type=int, default=40, help="disk: a new track at most once per cell of this size [px]")
+    g.add_argument("--no-magsac", action="store_true", help="disk: no MAGSAC++ outlier rejection")
+    g.add_argument("--no-preprocess", action="store_true", help="disk: no CLAHE / bilateral / unsharp mask")
+    g.add_argument("--io-workers", type=int, default=16, help="disk: threads reading images ahead")
 
     g = p.add_argument_group("OpenVINS")
     g.add_argument("--binary", default=os.environ.get(
@@ -118,7 +134,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def run_estimator(args, config: Path, frames_csv: Path, imu_csv: Path, out_dir: Path) -> dict:
+def run_estimator(args, config: Path, frames_csv: Path, imu_csv: Path, out_dir: Path, tracks_dir=None) -> dict:
     """Run kosha_serial_msckf; its output goes to the terminal and to openvins.log."""
     from kosha_openvins.reports import ResourceMonitor, parse_stage_times
 
@@ -126,6 +142,8 @@ def run_estimator(args, config: Path, frames_csv: Path, imu_csv: Path, out_dir: 
         if (out_dir / stale).exists():
             (out_dir / stale).unlink()
     cmd = [args.binary, str(config), str(frames_csv), str(imu_csv), str(out_dir), args.init]
+    if tracks_dir is not None:
+        cmd.append(str(tracks_dir))
     print("running: " + " ".join(shlex.quote(c) for c in cmd), flush=True)
     info = {"command": cmd, "initialized_image": None, "stopped": None, "map_points": None, "summary": {}}
     started = time.perf_counter()
@@ -272,11 +290,15 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
             if not path.exists():
                 raise FileNotFoundError(f"{path} does not exist")
     gt_path = gt_path if gt_path.is_file() else None
-    out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / VARIANT
+    variant = VARIANTS[args.frontend]
+    if args.frontend != "klt" and args.dataset != "lamaria":
+        raise SystemExit("--frontend disk runs on LaMAria for now (the front end needs pinhole cameras)")
+    out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / variant
     out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"dataset {args.dataset}, sequence {tag}, OpenVINS (unmodified, its own KLT tracker)")
+    print(f"dataset {args.dataset}, sequence {tag}, OpenVINS "
+          + ("(unmodified, its own KLT tracker)" if args.frontend == "klt" else "with DISK + LightGlue tracks"))
     print(f"output folder: {out_dir}")
-    info = {"dataset": args.dataset, "sequence": tag, "frontend_key": VARIANT,
+    info = {"dataset": args.dataset, "sequence": tag, "frontend_key": variant,
             "options": {k: v for k, v in sorted(vars(args).items())}, "machine": reports.machine()}
 
     def save_info():
@@ -334,7 +356,14 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
               f"{noise['accel_walk']:.2e}")
 
     # --- estimator ----------------------------------------------------------------
-    est = run_estimator(args, config, frames_csv, imu_csv, out_dir)
+    front, tracks_dir = {}, None
+    if args.frontend == "disk":
+        from kosha_openvins.disk_tracks import run_frontend
+        front = run_frontend(args, dataset, rig, cameras, num_frames, out_dir, info["machine"]["cpu_count"])
+        info["frontend"] = front
+        save_info()
+        tracks_dir = out_dir / "tracks"
+    est = run_estimator(args, config, frames_csv, imu_csv, out_dir, tracks_dir)
     info["openvio"] = est  # the key summarize.py of openvio/kosha reads
     save_info()
     init = est["initialized_image"]
@@ -353,8 +382,9 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
         stages.pop("openvins", None)
         stages.update(own)
     info["openvio"]["stage_ms"] = stages
-    rows = reports.write_latency(out_dir / "latency.csv", num_frames, {}, stages, est["wall_s"], None,
-                                 est["utilization"], info["machine"]["cpu_count"])
+    rows = reports.write_latency(out_dir / "latency.csv", num_frames, front.get("mean_stage_ms") or {}, stages,
+                                 est["wall_s"], front.get("utilization"), est["utilization"],
+                                 info["machine"]["cpu_count"])
     reports.print_latency(rows)
 
     estimate = out_dir / "estimate.txt"
@@ -385,7 +415,7 @@ def main() -> None:
     args = parse_args()
     failed = []
     for tag in args.tags:
-        print(f"\n=== {args.dataset} {tag} OpenVINS baseline")
+        print(f"\n=== {args.dataset} {tag} OpenVINS {VARIANTS[args.frontend]}")
         try:
             if not run_sequence(copy.copy(args), tag):
                 failed.append(tag)

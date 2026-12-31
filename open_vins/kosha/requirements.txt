@@ -7,4 +7,6 @@ scipy>=1.10                     # rotations for the trajectory evaluation
 opencv-python-headless>=4.8     # image reading in the dataset reader
 matplotlib>=3.7                 # trajectory and IMU bias plots
 psutil>=5.9                     # CPU utilization for the latency table
+torch>=2.1                      # --frontend disk: DISK / LightGlue inference
+kornia>=0.7.3                   # --frontend disk: DISK detector, LightGlue matcher, image filters
 rosbags                         # reads the TUM-VI ROS bags without ROS

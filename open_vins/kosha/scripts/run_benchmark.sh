@@ -9,6 +9,7 @@
 #   SEQUENCES="R_01_easy" bash scripts/run_benchmark.sh lamaria     chosen sequences
 #   EXTRA="--cameras 1" bash scripts/run_benchmark.sh lamaria       options of run_openvins.py
 #   RUN_NAME=baseline1 bash scripts/run_benchmark.sh lamaria        name of the result folder
+#   FRONTEND=disk bash scripts/run_benchmark.sh smoke|lamaria       DISK + LightGlue tracks in place of KLT (GPU)
 #
 # Output: $OUTPUT_ROOT/<run-name>/lamaria/<sequence>/baseline/ and, per run name, logs/, summary.md, summary.csv
 # (OUTPUT_ROOT default /workspace/prateeth/benchmark-vio-out/openvins).
@@ -34,10 +35,12 @@ preflight() {
 }
 
 DATASET=lamaria
+FRONTEND="${FRONTEND:-klt}"
+VARIANT=baseline; [ "$FRONTEND" = klt ] || VARIANT="$FRONTEND"
 run() {  # [run_openvins.py options]
-  local log="$OUTPUT_ROOT/$NAME/logs/${DATASET}_baseline.log"
-  echo "=== $DATASET / OpenVINS baseline -> $OUTPUT_ROOT/$NAME/$DATASET (log: $log)"
-  "$PYTHON" run_openvins.py ${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"} --dataset "$DATASET" --run-name "$NAME" "$@" \
+  local log="$OUTPUT_ROOT/$NAME/logs/${DATASET}_${VARIANT}.log"
+  echo "=== $DATASET / OpenVINS $VARIANT -> $OUTPUT_ROOT/$NAME/$DATASET (log: $log)"
+  "$PYTHON" run_openvins.py ${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"} --dataset "$DATASET" --frontend "$FRONTEND" --run-name "$NAME" "$@" \
       ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$log"
   return "${PIPESTATUS[0]}"
 }
@@ -45,8 +48,8 @@ run() {  # [run_openvins.py options]
 smoke() {
   SEQUENCE_LIST=("${SEQUENCE_LIST[@]:-R_01_easy}")
   run --max-frames 400 || echo "(run_openvins.py reported a failure; the checks below say what is missing)"
-  local out="$OUTPUT_ROOT/$NAME/lamaria/${SEQUENCE_LIST[0]}/baseline"
-  "$PYTHON" - "$out" <<'PYEOF' || fail "smoke test checks (see above; log: $OUTPUT_ROOT/$NAME/logs/lamaria_baseline.log, estimator: $out/openvins.log)"
+  local out="$OUTPUT_ROOT/$NAME/lamaria/${SEQUENCE_LIST[0]}/$VARIANT"
+  "$PYTHON" - "$out" <<'PYEOF' || fail "smoke test checks (see above; log: $OUTPUT_ROOT/$NAME/logs/lamaria_$VARIANT.log, estimator: $out/openvins.log)"
 import json, os, sys
 out = sys.argv[1]
 ok = True
@@ -104,6 +107,6 @@ case "$STAGE" in
     run || status=1
     echo
     "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
-    [ "$status" -eq 0 ] || fail "a sequence did not finish (log: $OUTPUT_ROOT/$NAME/logs/${DATASET}_baseline.log)" ;;
-  *) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    [ "$status" -eq 0 ] || fail "a sequence did not finish (log: $OUTPUT_ROOT/$NAME/logs/${DATASET}_${VARIANT}.log)" ;;
+  *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

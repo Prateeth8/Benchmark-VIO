@@ -1,0 +1,191 @@
+"""DISK + LightGlue tracks for OpenVINS (--frontend disk).
+
+The front end of Basalt-VIO-Kosha (frontend.py: DISK keypoints and LightGlue
+matching from kornia, MAGSAC++ outlier rejection, new tracks on a grid,
+unmatched tracks followed by optical flow) takes the place of OpenVINS's KLT
+tracker; everything after the tracker is OpenVINS, unchanged.
+
+As the KLT tracker does with `use_stereo: false`, every camera is tracked on
+its own: one front end per camera, with separate track ids. The images are
+preprocessed as in Basalt-VIO-Kosha (CLAHE, bilateral filter, unsharp mask).
+
+run_frontend writes tracks/<image name>.bin for every image (tracks_io.py:
+track id, camera, x, y), which kosha_serial_msckf reads in place of running
+KLT, and frame_stats.csv and tracks.json.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+ID_STRIDE = 1 << 28  # ids of camera c are c * ID_STRIDE + the id its front end gave
+
+
+def _to_gray_tensor(img, device):
+    """uint8 / uint16 / float image (H,W) or (H,W,3) -> (1,1,H,W) in [0,1]
+    (from Basalt-VIO-Kosha, kosha_vio/pipeline.py)."""
+    import cv2
+    import torch
+
+    a = np.asarray(img)
+    if a.ndim == 3 and a.shape[2] == 1:
+        a = a[:, :, 0]
+    elif a.ndim == 3:
+        code = cv2.COLOR_BGRA2GRAY if a.shape[2] == 4 else cv2.COLOR_BGR2GRAY
+        a = cv2.cvtColor(a, code)
+    if a.dtype == np.uint16:
+        scale = 65535.0
+    elif np.issubdtype(a.dtype, np.integer):
+        scale = 255.0
+    else:
+        scale = 1.0
+    t = torch.from_numpy(a.astype(np.float32) / scale).to(device)
+    return t[None, None]
+
+
+def _single_camera(rig, cam: int):
+    """The rig with camera `cam` only (the front end then tracks that camera alone)."""
+    return type(rig)(rig.K[cam:cam + 1], rig.size[cam:cam + 1], rig.T_imu_cam[cam:cam + 1],
+                     dict(rig.imu_noise), rig.source)
+
+
+def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Path, cpu_count) -> dict:
+    """DISK + LightGlue over the first `num_frames` frames of `cameras` cameras. Returns the summary
+    (also written to tracks.json)."""
+    import cv2
+    import torch
+
+    from .frontend import FrontendConfig, LearnedFrontend
+    from .preprocess import ImagePreprocessor, PreprocessConfig
+    from .reports import ResourceMonitor
+    from .tracks_io import write_tracks
+
+    torch.manual_seed(0)
+    if cpu_count:
+        torch.set_num_threads(int(cpu_count))
+        cv2.setNumThreads(int(cpu_count))
+
+    cfg = FrontendConfig(max_detections=args.max_detections, grid_size=args.grid_size, magsac=not args.no_magsac)
+    pre_cfg = PreprocessConfig(enable=not args.no_preprocess)
+    frontends = [LearnedFrontend(_single_camera(rig, cam), cfg, args.device) for cam in range(cameras)]
+    preprocessor = ImagePreprocessor(pre_cfg)
+    device = frontends[0].device
+    description = ("DISK + LightGlue" + (" + MAGSAC++" if cfg.magsac else " (no outlier rejection)")
+                   + (f", unmatched tracks followed by optical flow for up to {cfg.klt_max_age} frames"
+                      if cfg.klt_fallback else "") + f"; {cameras} camera(s), each tracked on its own")
+    print(f"front end: {description}")
+    print(f"device: {device}, frames: {num_frames}, preprocessing: "
+          + ("CLAHE -> bilateral -> unsharp mask" if pre_cfg.enable else "off"))
+    if device.type != "cuda":
+        print("WARNING: the front end runs on the CPU; this is slow")
+
+    tracks_dir = out_dir / "tracks"
+    if tracks_dir.exists():
+        shutil.rmtree(tracks_dir)
+    tracks_dir.mkdir(parents=True)
+
+    def timings():
+        total = {}
+        for fe in frontends:
+            for key, value in fe.timings.items():
+                total[key] = total.get(key, 0.0) + value
+        return total
+
+    imu_t = dataset.imu_t_ns
+    totals = {"image_load": 0.0, "preprocess": 0.0}
+    sums = np.zeros(6)  # detected, matched, tracked, optical flow, new, tracks  (all cameras)
+    ages, records, num_sudden, prev_t = [], 0, 0, None
+    started = last_print = time.perf_counter()
+    loader = dataset.iter_images(range(num_frames), workers=args.io_workers)
+    monitor = ResourceMonitor()
+    with monitor, open(out_dir / "frame_stats.csv", "w", buffering=1) as stats:
+        stats.write("frame,t_ns," + ",".join(f"cam{c}_{k}" for c in range(cameras)
+                                             for k in ("detected", "tracked", "matched", "klt", "new", "tracks"))
+                    + ",track_age,sudden_motion,total_ms\n")
+        for i in range(num_frames):
+            t_ns = int(dataset.image_t_ns[i])
+            t_frame = time.perf_counter()
+            _, images = next(loader)  # read ahead by background threads
+            totals["image_load"] += time.perf_counter() - t_frame
+
+            gyro = None  # gyroscope samples since the previous frame (sudden-motion flag)
+            if prev_t is not None:
+                lo, hi = np.searchsorted(imu_t, [prev_t, t_ns], side="right")
+                gyro = dataset.gyro[lo:hi]
+            prev_t = t_ns
+
+            t0 = time.perf_counter()
+            pre = preprocessor([_to_gray_tensor(img, device) for img in images[:cameras]], gyro)
+            totals["preprocess"] += time.perf_counter() - t0
+
+            ids, points, cells, frame_ages = [], [], [], []
+            for cam, fe in enumerate(frontends):
+                obs = fe.process([pre.images[cam]], sudden_motion=pre.sudden_motion)
+                ids.append(np.asarray(obs.ids[0], dtype=np.int64) + cam * ID_STRIDE)
+                points.append(obs.points[0])
+                sums += [obs.num_detected, obs.num_matched, obs.num_tracked, obs.num_klt, obs.num_new, len(obs.ids[0])]
+                cells += [obs.num_detected, obs.num_tracked, obs.num_matched, obs.num_klt, obs.num_new, len(obs.ids[0])]
+                if np.isfinite(obs.track_age):
+                    frame_ages.append(obs.track_age)
+            records += write_tracks(tracks_dir, Path(dataset._paths[i][0]).stem, ids, points)
+            num_sudden += int(pre.sudden_motion)
+            age = float(np.mean(frame_ages)) if frame_ages else float("nan")
+            if frame_ages:
+                ages.append(age)
+            stats.write(f"{i},{t_ns}," + ",".join(str(int(v)) for v in cells)
+                        + f",{age:.1f},{int(pre.sudden_motion)},{1000.0 * (time.perf_counter() - t_frame):.1f}\n")
+            now = time.perf_counter()
+            if now - last_print > 10.0 or i + 1 == num_frames:
+                last_print = now
+                print(f"front end: frame {i + 1} / {num_frames}, {(i + 1) / (now - started):.1f} frames/s, "
+                      f"{sum(len(v) for v in ids)} tracks", flush=True)
+    loader.close()
+    elapsed = time.perf_counter() - started
+
+    n = max(num_frames, 1)
+    summary = {
+        "frontend": "DISK + LightGlue",
+        "description": description,
+        "utilization": monitor.summary(),
+        "frames": num_frames,
+        "cameras": cameras,
+        "records": records,
+        "device": str(device),
+        "config": asdict(cfg),
+        "preprocess": asdict(pre_cfg),
+        "versions": {"torch": torch.__version__, "opencv": cv2.__version__, "numpy": np.__version__},
+        "mean_per_frame": {"detected": sums[0] / n, "matched": sums[1] / n, "tracked": sums[2] / n,
+                           "optical_flow": sums[3] / n, "new": sums[4] / n, "tracks": sums[5] / n},
+        "median_track_age_frames": float(np.median(ages)) if ages else None,
+        "sudden_motion_frames": num_sudden,
+        "wall_s": elapsed,
+        "frames_per_s": num_frames / max(elapsed, 1e-9),
+        "mean_stage_ms": {k: 1000.0 * v / n for k, v in {**totals, **timings()}.items()},
+    }
+    with open(out_dir / "tracks.json", "w") as f:
+        json.dump(summary, f, indent=2)
+
+    m, u = summary["mean_per_frame"], summary["utilization"]
+    print(f"front end: {num_frames} frames in {elapsed:.1f}s ({summary['frames_per_s']:.1f} fps)")
+    print("time per frame [ms]: " + ", ".join(f"{k} {v:.1f}" for k, v in summary["mean_stage_ms"].items()))
+    print(f"tracks per frame (all cameras): {m['tracks']:.1f} ({m['tracked']:.1f} continued, of them "
+          f"{m['optical_flow']:.1f} by plain optical flow; {m['new']:.1f} new); "
+          f"median track age {summary['median_track_age_frames']} frames")
+    if u.get("samples"):
+        print(f"utilization: {u['cpu_cores_mean']:.1f} CPU cores (max {u['cpu_cores_max']:.1f})"
+              + (f", GPU {u['gpu_util_mean']:.0f} % (max {u['gpu_util_max']:.0f} %), "
+                 f"{u['gpu_mem_max_mb']:.0f} MB" if u.get("gpu_util_mean") is not None else ""))
+    sys.stdout.flush()
+
+    # give the GPU memory back before the estimator runs
+    del frontends, preprocessor
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return summary

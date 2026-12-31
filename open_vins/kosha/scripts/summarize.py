@@ -16,8 +16,8 @@ import json
 import sys
 from pathlib import Path
 
-FRONTENDS = ["baseline"]
-LETTER = {"baseline": "a"}
+FRONTENDS = ["baseline", "disk"]
+LETTER = {"baseline": "a", "disk": "b"}
 METRICS = [("ATE", "m"), ("RTE", "m"), ("APE_rotation", "deg"), ("RRE", "deg")]
 
 
@@ -100,7 +100,7 @@ def main() -> None:
         w.writerows(rows)
 
     def label(r):
-        return "a) OpenVINS baseline" if r["frontend"] == "baseline" else r["frontend"]
+        return {"baseline": "a) OpenVINS baseline", "disk": "b) OpenVINS + DISK + LightGlue"}.get(r["frontend"], r["frontend"])
 
     text = [f"# OpenVINS benchmark: {root.name}", ""]
     text += ["## Trajectory errors (rmse / mean / median)", ""]

@@ -4,7 +4,7 @@
  * ros1_serial_msckf.cpp does this from a ROS bag through ROS1Visualizer. This program feeds the same estimator
  * (VioManager, unchanged, with its own KLT tracker) the same way, without ROS:
  *
- *   kosha_serial_msckf <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder> [standstill|openvins]
+ *   kosha_serial_msckf <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder> [standstill|openvins] [tracks-folder]
  *
  *   frames.csv  one line per image time: timestamp [ns],<cam0 image>[,<cam1 image>]
  *   imu.csv     timestamp [ns], gyro xyz [rad/s], accel xyz [m/s^2]   (ASL layout; header lines are skipped)
@@ -18,6 +18,12 @@
  *                         (what OpenVINS's static initializer computes), through VioManager::initialize_with_gt.
  *                         The images of that half second are not used.
  *   openvins (default)    OpenVINS's own initializer (init_* of the config), tried on every image until it succeeds.
+ *
+ * External tracks (6th argument): a folder with one file <cam0 image name>.bin per image, records of
+ * int32 track id, int32 camera, float32 x, float32 y (little-endian; kosha_openvins/tracks_io.py). Then these points
+ * are the feature observations of the image, in place of the ones OpenVINS's KLT tracker would find (TrackExternal
+ * below takes the place of VioManager's tracker and writes into the same feature database). Everything after the
+ * tracker is unchanged.
  *
  * The images are read from disk by background threads, a few frames ahead of the estimator (KOSHA_READ_AHEAD frames,
  * default 24; 0 reads them in the main thread): a network volume is slow per file, not in parallel. What the estimator
@@ -48,6 +54,7 @@
 #include <map>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -56,9 +63,12 @@
 #include <Eigen/Geometry>
 #include <opencv2/opencv.hpp>
 
+#include "cam/CamBase.h"
 #include "core/VioManager.h"
 #include "core/VioManagerOptions.h"
+#include "feat/FeatureDatabase.h"
 #include "state/State.h"
+#include "track/TrackBase.h"
 #include "utils/opencv_yaml_parse.h"
 #include "utils/print.h"
 #include "utils/quat_ops.h"
@@ -145,6 +155,82 @@ std::vector<Frame> read_frames_csv(const std::string &path, size_t num_cams) {
   return out;
 }
 
+// Feature observations from track files, in place of a tracker. It writes into the feature database it is given
+// (the one VioManager's initializer and updaters already hold).
+class TrackExternal : public ov_core::TrackBase {
+public:
+  TrackExternal(std::unordered_map<size_t, std::shared_ptr<ov_core::CamBase>> cameras, int numaruco,
+                std::shared_ptr<ov_core::FeatureDatabase> db)
+      : TrackBase(cameras, 0, numaruco, false, ov_core::TrackBase::HistogramMethod::NONE) {
+    database = db;
+    id_offset = currid.load(); // ids up to 4 * numaruco are aruco tags for OpenVINS
+  }
+
+  /// The track file of the image that is fed next
+  void set_next(const std::string &path) { next_path = path; }
+
+  size_t num_records = 0, num_files = 0;
+
+  void feed_new_camera(const ov_core::CameraData &message) override {
+    std::ifstream in(next_path, std::ios::binary);
+    if (!in.is_open())
+      throw std::runtime_error("cannot open the track file " + next_path);
+    std::unordered_map<size_t, std::vector<cv::KeyPoint>> pts;
+    std::unordered_map<size_t, std::vector<size_t>> ids;
+    for (int cam : message.sensor_ids) {
+      pts[(size_t)cam] = {};
+      ids[(size_t)cam] = {};
+    }
+    struct Record {
+      int32_t id, cam;
+      float x, y;
+    } r;
+    while (in.read(reinterpret_cast<char *>(&r), sizeof(Record))) {
+      const size_t cam = (size_t)r.cam;
+      if (r.id < 0 || pts.find(cam) == pts.end() || !std::isfinite(r.x) || !std::isfinite(r.y))
+        continue; // a camera that is not used in this run
+      const size_t id = id_offset + (size_t)r.id;
+      const cv::Point2f npt = camera_calib.at(cam)->undistort_cv(cv::Point2f(r.x, r.y));
+      database->update_feature(id, message.timestamp, cam, r.x, r.y, npt.x, npt.y);
+      pts[cam].emplace_back(cv::Point2f(r.x, r.y), 1.0f);
+      ids[cam].push_back(id);
+      num_records++;
+    }
+    num_files++;
+    std::lock_guard<std::mutex> lckv(mtx_last_vars);
+    for (size_t k = 0; k < message.sensor_ids.size(); k++) {
+      const size_t cam = (size_t)message.sensor_ids.at(k);
+      img_last[cam] = message.images.at(k);
+      img_mask_last[cam] = message.masks.at(k);
+      pts_last[cam] = pts[cam];
+      ids_last[cam] = ids[cam];
+    }
+  }
+
+private:
+  std::string next_path;
+  size_t id_offset = 0;
+};
+
+// VioManager with its tracker replaced by TrackExternal (trackFEATS is a protected member)
+class ExternalTracksVioManager : public VioManager {
+public:
+  explicit ExternalTracksVioManager(VioManagerOptions &params) : VioManager(params) {}
+  std::shared_ptr<TrackExternal> use_external_tracks() {
+    auto tracker = std::make_shared<TrackExternal>(state->_cam_intrinsics_cameras, state->_options.max_aruco_features,
+                                                   trackFEATS->get_feature_database());
+    trackFEATS = tracker;
+    return tracker;
+  }
+};
+
+std::string file_stem(const std::string &path) {
+  const size_t slash = path.find_last_of('/');
+  const std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+  const size_t dot = name.find_last_of('.');
+  return (dot == std::string::npos) ? name : name.substr(0, dot);
+}
+
 double seconds_since(const std::chrono::steady_clock::time_point &t0) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -154,7 +240,8 @@ double seconds_since(const std::chrono::steady_clock::time_point &t0) {
 int main(int argc, char **argv) {
 
   if (argc < 5) {
-    std::printf("usage: %s <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder> [standstill|openvins]\n", argv[0]);
+    std::printf("usage: %s <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder> [standstill|openvins] [tracks-folder]\n",
+                argv[0]);
     return EXIT_FAILURE;
   }
   const std::string config_path = argv[1];
@@ -167,6 +254,7 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
   const bool standstill = (init_mode == "standstill");
+  const std::string tracks_dir = (argc > 6) ? argv[6] : "";
   // Line-buffered: the Python runner reads this through a pipe and must see every line as it is printed
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
 
@@ -204,7 +292,13 @@ int main(int argc, char **argv) {
   auto to_ns = [&](double t) { return t_base_ns + (int64_t)std::llround(t * 1e9); };
   std::printf("[kosha]: %zu frames, %zu cameras, %zu IMU samples\n", frames.size(), num_cams, imu.size());
 
-  auto sys = std::make_shared<VioManager>(params);
+  auto sys = std::make_shared<ExternalTracksVioManager>(params);
+  std::shared_ptr<TrackExternal> external;
+  if (!tracks_dir.empty()) {
+    external = sys->use_external_tracks();
+    std::printf("[kosha]: feature observations from the track files in %s (OpenVINS's KLT tracker is not used)\n",
+                tracks_dir.c_str());
+  }
 
   // Calibration the run starts from (camera 0), to report what the estimator changes
   const Eigen::VectorXd extrinsics0 = params.camera_extrinsics.at(0); // q_ItoC (JPL, xyzw), p_IinC
@@ -376,7 +470,14 @@ int main(int argc, char **argv) {
       const ov_core::CameraData message = camera_queue.front().second;
       camera_queue.pop_front();
       const auto t_process = std::chrono::steady_clock::now();
-      sys->feed_measurement_camera(message);
+      if (external)
+        external->set_next(tracks_dir + "/" + file_stem(frames[index].images[0]) + ".bin");
+      try {
+        sys->feed_measurement_camera(message);
+      } catch (const std::runtime_error &e) {
+        std::printf("ERROR: %s\n", e.what());
+        return EXIT_FAILURE;
+      }
       process_s += seconds_since(t_process);
       num_processed++;
       if (!sys->initialized() && num_processed % 50 == 0) {
@@ -491,6 +592,10 @@ int main(int argc, char **argv) {
   std::printf("[kosha]: Run summary: frames=%zu processed=%zu before_start=%zu dropped_by_track_frequency=%zu poses=%zu initialized_image=%ld "
               "path_length_m=%.3f wall_s=%.1f\n",
               frames.size(), num_processed, num_before_start, num_dropped, num_poses, init_image, distance, wall);
+
+  if (external)
+    std::printf("[kosha]: External tracks: %zu observations from %zu files (%.1f per image)\n", external->num_records,
+                external->num_files, (double)external->num_records / (double)std::max<size_t>(1, external->num_files));
 
   // 0: poses were written; 2: no pose at all; 3: diverged
   if (num_poses == 0)

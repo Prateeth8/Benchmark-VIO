@@ -55,6 +55,7 @@ fi
 source "$VENV/bin/activate"
 python -m pip install --upgrade pip
 python -m pip install -r "$KOSHA/requirements.txt"
+python -c "import torch, kornia; print('torch', torch.__version__, '| CUDA', torch.cuda.is_available(), '| kornia', kornia.__version__)"
 python -c "import cv2, numpy, scipy, matplotlib, psutil; print('numpy', numpy.__version__, '| scipy', scipy.__version__, '| opencv', cv2.__version__)"
 
 echo "==> 3/3 OpenVINS (without ROS)"

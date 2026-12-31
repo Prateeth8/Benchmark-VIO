@@ -103,3 +103,21 @@ room, so the errors are over those parts (after one alignment of the whole traje
 motion-capture marker, which is rotated against the IMU by a fixed rotation (about 84 degrees): that rotation is
 estimated from the data and removed before the rotation errors are computed (`--gt-sensor marker`, the default
 for TUM-VI). The lever arm between marker and IMU is not removed.
+
+## DISK + LightGlue front end (`--frontend disk`)
+
+```bash
+FRONTEND=disk bash scripts/run_benchmark.sh smoke                        # 400 frames of R_01_easy
+FRONTEND=disk RUN_NAME=disk1 bash scripts/run_benchmark.sh lamaria       # R_01_easy and R_03_easy
+```
+
+The tracker is the only part that changes. The front end of Basalt-VIO-Kosha (`kosha_openvins/frontend.py`: DISK
+keypoints and LightGlue matching from kornia, MAGSAC++ outlier rejection, new tracks on a 40 px grid, unmatched
+tracks followed by optical flow) first finds the tracks of every image on the GPU and writes them to
+`tracks/<image>.bin`. `kosha_serial_msckf` then gives those points to OpenVINS as the feature observations of each
+image: a small tracker class in the runner (`TrackExternal`) takes the place of `VioManager`'s KLT tracker and writes
+into the same feature database, so the initializer, the MSCKF and SLAM updates and the configuration are the ones
+of the baseline. No OpenVINS source file is changed. As in the baseline, each camera is tracked on its own.
+
+Results go to `<run-name>/lamaria/<sequence>/disk/`, with the same files plus `tracks/`, `tracks.json` and
+`frame_stats.csv`; `latency.csv` has the front-end stages (with GPU utilization) and OpenVINS's stages.
