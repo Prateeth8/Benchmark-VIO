@@ -42,6 +42,62 @@ def weights_path() -> Path:
     return Path(os.environ.get("ELOFTR_WEIGHTS", repo_path() / "weights" / "eloftr_outdoor.ckpt"))
 
 
+def _compatibility() -> None:
+    """The repository was written for kornia 0.4 and imports training helpers
+    with its model. Three things it needs are provided here when the installed
+    libraries no longer have them, so that the repository itself stays
+    untouched:
+
+      kornia.utils.grid.create_meshgrid   moved in later kornia versions
+      kornia.geometry.subpix.dsnt         (spatial_expectation2d) likewise
+      src.utils.misc.detect_NaN           the module also imports PyTorch
+                                          Lightning and other training-only
+                                          packages; detect_NaN is a debug print
+    """
+    import importlib
+    import types
+
+    try:
+        importlib.import_module("kornia.utils.grid")
+    except ImportError:
+        create_meshgrid = None
+        for name in ("kornia.utils", "kornia.geometry.grid", "kornia.geometry"):
+            try:
+                create_meshgrid = getattr(importlib.import_module(name), "create_meshgrid")
+                break
+            except (ImportError, AttributeError):
+                continue
+        if create_meshgrid is None:
+            def create_meshgrid(height, width, normalized_coordinates=True, device=None, dtype=None):
+                """Pixel grid (1, H, W, 2) with (x, y) in the last dimension (kornia's function)."""
+                xs = torch.linspace(0, width - 1, width, device=device, dtype=dtype)
+                ys = torch.linspace(0, height - 1, height, device=device, dtype=dtype)
+                if normalized_coordinates:
+                    xs = (xs / (width - 1) - 0.5) * 2
+                    ys = (ys / (height - 1) - 0.5) * 2
+                grid = torch.stack(torch.meshgrid([xs, ys], indexing="ij"), dim=-1)  # W x H x 2
+                return grid.permute(1, 0, 2).unsqueeze(0)
+        module = types.ModuleType("kornia.utils.grid")
+        module.create_meshgrid = create_meshgrid
+        sys.modules["kornia.utils.grid"] = module
+
+    try:
+        importlib.import_module("kornia.geometry.subpix.dsnt")
+    except ImportError:
+        subpix = importlib.import_module("kornia.geometry.subpix")
+        module = types.ModuleType("kornia.geometry.subpix.dsnt")
+        module.spatial_expectation2d = subpix.spatial_expectation2d
+        sys.modules["kornia.geometry.subpix.dsnt"] = module
+        subpix.dsnt = module
+
+    try:
+        importlib.import_module("src.utils.misc")
+    except Exception:  # pytorch_lightning, joblib, ... of the training code are not installed
+        module = types.ModuleType("src.utils.misc")
+        module.detect_NaN = lambda *args, **kwargs: None
+        sys.modules["src.utils.misc"] = module
+
+
 @dataclass
 class Matches:
     p0: np.ndarray  # (M,2) float64 pixels in image 0
@@ -80,6 +136,7 @@ class SemiDenseMatcher:
         self.model = self._build()
 
     def _build(self):
+        _compatibility()
         from src.loftr import LoFTR, full_default_cfg, opt_default_cfg, reparameter
 
         cfg = deepcopy(full_default_cfg if self.model_type == "full" else opt_default_cfg)

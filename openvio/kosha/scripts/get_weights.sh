@@ -107,18 +107,47 @@ fi
 
 echo "==> loading the three networks (CPU)"
 ( cd "$KOSHA" && "$PYTHON" - <<'PYEOF'
+import sys, traceback
 import torch
-from kosha_openvio.eloftr import SemiDenseMatcher
-from kosha_openvio.frontend_raft import load_raft, weights_path
-from kosha_openvio.oanet import default_weights_path, load_oanet
 
 count = lambda m: sum(p.numel() for p in m.parameters()) / 1e6
-net = load_oanet()
-print(f"    OANet: {count(net):.2f} M parameters from {default_weights_path()}")
-matcher = SemiDenseMatcher(device="cpu")
-print(f"    Efficient LoFTR: {count(matcher.model):.2f} M parameters (torch {torch.__version__})")
-raft = load_raft("cpu", False)
-print(f"    RAFT: {count(raft):.2f} M parameters from {weights_path()}")
+failed = []
+
+def check(name, load):
+    try:
+        print(f"    {name}: {load()}")
+    except Exception:
+        traceback.print_exc()
+        print(f"    {name}: FAILED (see above)")
+        failed.append(name)
+
+def oanet():
+    from kosha_openvio.oanet import default_weights_path, load_oanet
+    return f"{count(load_oanet()):.2f} M parameters from {default_weights_path()}"
+
+def eloftr():
+    from kosha_openvio.eloftr import SemiDenseMatcher
+    matcher = SemiDenseMatcher(device="cpu")
+    # one forward pass on a small textured image pair: an import can succeed and the first call still fail
+    g = torch.Generator().manual_seed(0)
+    image = torch.nn.functional.interpolate(torch.rand(1, 1, 30, 40, generator=g), size=(240, 320), mode="bicubic").clamp(0, 1)
+    m = matcher.match([(image, torch.roll(image, shifts=(4, 6), dims=(2, 3)))])[0]
+    return f"{count(matcher.model):.2f} M parameters, forward pass ok ({len(m.p0)} matches on a test pair)"
+
+def raft():
+    from kosha_openvio.frontend_raft import load_raft, weights_path
+    model = load_raft("cpu", False)
+    image = torch.rand(1, 3, 128, 160) * 255.0
+    with torch.no_grad():
+        _, flow = model(image, torch.roll(image, shifts=(2, 3), dims=(2, 3)), iters=4, test_mode=True)
+    return f"{count(model):.2f} M parameters from {weights_path()}, forward pass ok (flow {tuple(flow.shape)})"
+
+print(f"    torch {torch.__version__}")
+check("OANet", oanet)
+check("Efficient LoFTR", eloftr)
+check("RAFT", raft)
+if failed:
+    sys.exit("could not load: " + ", ".join(failed))
 PYEOF
-) || { echo "get_weights.sh: a network could not be loaded (see above)" >&2; exit 1; }
+) || { echo "get_weights.sh: a network could not be loaded (see above); the other front ends still run" >&2; exit 1; }
 echo "weights OK"
