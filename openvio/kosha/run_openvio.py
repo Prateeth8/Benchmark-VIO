@@ -352,7 +352,8 @@ def prepare_dataset(dataset, num_frames: int, out: Path, with_camera1: bool):
     with open(out / "imu_data.csv", "w") as f:
         f.write("timestamp,ax,ay,az,gx,gy,gz\n")
         for t, a, g in zip(dataset.imu_t_ns, dataset.accel, dataset.gyro):
-            f.write(f"{_seconds(t)},{a[0]!r},{a[1]!r},{a[2]!r},{g[0]!r},{g[1]!r},{g[2]!r}\n")
+            # float(): the repr of a numpy scalar is "np.float64(...)" from numpy 2 on, which vio cannot read
+            f.write(_seconds(t) + "," + ",".join(repr(float(v)) for v in (*a, *g)) + "\n")
     print(f"dataset for vio: {out} ({how}; {listed} images, {len(dataset.imu_t_ns)} IMU samples)")
     return stems
 
