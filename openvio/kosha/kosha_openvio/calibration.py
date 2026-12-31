@@ -254,7 +254,10 @@ def _camera_section(name: str, rig: PinholeRig, cam: int, border_margin: int) ->
     params = ", ".join(_num(v) for v in (fx, fy, cx, cy, 0.0, 0.0, 0.0, 0.0))
     return (
         f"{name}:\n"
-        "  model: PINHOLE_RADTAN         # the LaMAria ASL images are undistorted: no distortion\n"
+        "  # the LaMAria ASL images are undistorted, so the distortion coefficients are zero\n"
+        # no comment after the name: OpenCV's YAML reader keeps the spaces before a trailing comment in a
+        # string value, and "PINHOLE_RADTAN   " is not a camera model (seen on the pod: model_id kInvalid)
+        "  model: PINHOLE_RADTAN\n"
         f"  width: {w}\n"
         f"  height: {h}\n"
         f"  params: [{params}]   # fx fy cx cy k1 k2 p1 p2\n"
