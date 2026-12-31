@@ -75,6 +75,10 @@ def parse_args() -> argparse.Namespace:
     g = p.add_argument_group("OpenVINS")
     g.add_argument("--binary", default=os.environ.get(
         "OPENVINS_BIN", str(OPENVINS / "build_kosha" / "kosha_serial_msckf")), help="the runner executable")
+    g.add_argument("--init", choices=["standstill", "openvins"], default="standstill",
+                   help="standstill: start 0.5 s after the first image at rest, attitude from the accelerometer "
+                        "(the LaMAria recordings start at rest); openvins: OpenVINS's own initializer (slow with a "
+                        "1 kHz IMU: about half a second per image until it succeeds)")
     g.add_argument("--cameras", type=int, choices=[1, 2], default=2,
                    help="2: both cameras, each tracked on its own (binocular); 1: cam0 only")
     g.add_argument("--imu-noise", choices=["openvins", "kosha", "datasheet"], default="openvins",
@@ -106,7 +110,7 @@ def run_estimator(args, config: Path, frames_csv: Path, imu_csv: Path, out_dir: 
     for stale in ("estimate.txt", "frames.csv", "reconstruction.ply", "timing.txt"):
         if (out_dir / stale).exists():
             (out_dir / stale).unlink()
-    cmd = [args.binary, str(config), str(frames_csv), str(imu_csv), str(out_dir)]
+    cmd = [args.binary, str(config), str(frames_csv), str(imu_csv), str(out_dir), args.init]
     print("running: " + " ".join(shlex.quote(c) for c in cmd), flush=True)
     info = {"command": cmd, "initialized_image": None, "stopped": None, "map_points": None, "summary": {}}
     started = time.perf_counter()
@@ -276,10 +280,11 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
     # --- configuration ------------------------------------------------------------
     noise = imu_noise(rig, args.imu_noise, args.imu_noise_scale)
     config = write_openvins_config(out_dir / "config", rig, noise, cameras, round(imu_rate),
-                                   out_dir / "timing.txt", args.overrides)
+                                   out_dir / "timing.txt", args.overrides, args.init)
     print(f"OpenVINS configuration: {config} (config/tum_vi/estimator_config.yaml with: "
           + ", ".join(f"{k}={v[0]}" for k, v in LAMARIA_SETTINGS.items())
-          + (", " + ", ".join(f"{k}={v}" for k, v in args.overrides.items()) if args.overrides else "") + ")")
+          + (", " + ", ".join(f"{k}={v}" for k, v in args.overrides.items()) if args.overrides else "")
+          + f"); start: {args.init}")
     print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope {noise['gyro_noise']:.2e}, "
           f"accelerometer {noise['accel_noise']:.2e}, bias random walks {noise['gyro_walk']:.2e} / "
           f"{noise['accel_walk']:.2e}")

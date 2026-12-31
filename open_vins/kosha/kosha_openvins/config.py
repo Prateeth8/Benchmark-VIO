@@ -23,8 +23,6 @@ LAMARIA_SETTINGS = {
     "use_stereo": ("false", "the two Aria cameras point 75 deg apart and their images differ in size (758 x 572, "
                             "757 x 569): no stereo KLT between them; both are tracked on their own (binocular)"),
     "use_mask": ("false", "the masks of the TUM-VI fisheye images do not apply"),
-    "init_dyn_use": ("true", "the recordings start while walking: the static initializer needs a start at rest"),
-    "init_window_time": ("2.0", "as the template says for the dynamic initializer"),
     "gravity_mag": ("9.81", "the template has the value of the TUM-VI site"),
 }
 
@@ -52,7 +50,8 @@ def _matrix(T: np.ndarray, indent: str = "    ") -> str:
 
 
 def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_cameras: int, imu_rate: float,
-                          timing_path: Path, overrides: Dict[str, str], template: Path = TEMPLATE) -> Path:
+                          timing_path: Path, overrides: Dict[str, str], init: str = "standstill",
+                          template: Path = TEMPLATE) -> Path:
     """Write the three files into `folder`; returns the path of estimator_config.yaml.
 
     rig: calibration.PinholeRig (undistorted pinhole cameras, T_imu_cam).
@@ -63,7 +62,16 @@ def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_camera
     values["max_cameras"] = str(int(num_cameras))
     values["record_timing_information"] = "true"
     values["record_timing_filepath"] = f'"{timing_path}"'
+    if init == "openvins":
+        # OpenVINS's own initializer, with its dynamic method (the static one needs a jerk after a rest)
+        values["init_dyn_use"] = "true"
+        values["init_window_time"] = "2.0"
     values.update(overrides)
+    if init == "standstill" and "init_max_features" not in overrides:
+        # the tracker is created with init_max_features and only OpenVINS's own initializer raises that to
+        # num_pts afterwards: with the standstill start it must have num_pts from the beginning
+        num_pts = values.get("num_pts") or re.search(r"^num_pts:[ \t]*(\d+)", template.read_text(), re.M).group(1)
+        values["init_max_features"] = str(num_pts)
     text = set_keys(template.read_text(), values)
     text += (f"\n# Written by kosha/run_openvins.py from {template}.\n# Changed for LaMAria:\n"
              + "".join(f"#   {key}: {value}  ({reason})\n" for key, (value, reason) in LAMARIA_SETTINGS.items())

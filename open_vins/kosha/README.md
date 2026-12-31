@@ -49,16 +49,22 @@ Also `config/` (the OpenVINS configuration of the run), `openvins.log`, `frames.
   wait in a queue and are processed once an IMU sample is newer than the image time; an image that comes sooner
   than `1 / track_frequency` after the last one is dropped; both cameras of a time go in as one measurement.
 - **Configuration.** `kosha_openvins/config.py` takes OpenVINS's `config/tum_vi/estimator_config.yaml` (its
-  hand-held configuration with a consumer IMU and 20 Hz images) and changes five entries, each for a property of
+  hand-held configuration with a consumer IMU and 20 Hz images) and changes three entries, each for a property of
   the data and listed at the end of the written file:
 
   | Key | Value | Why |
   |---|---|---|
   | `use_stereo` | `false` | The two Aria cameras point 75 degrees apart and their images differ in size (758 x 572 and 757 x 569), so there is no stereo KLT between them. Both cameras are still used, each tracked on its own. |
   | `use_mask` | `false` | The template's masks are for the TUM-VI fisheye images. |
-  | `init_dyn_use` | `true` | The recordings start while walking; the static initializer needs a start at rest. |
-  | `init_window_time` | `2.0` | What the template says to use with the dynamic initializer. |
   | `gravity_mag` | `9.81` | The template has the value of the TUM-VI site. |
+
+- **Start of the filter.** The LaMAria recordings start at rest. By default (`--init standstill`) the runner
+  starts the filter 0.5 s after the first image with zero velocity, zero biases and the attitude from the mean
+  accelerometer reading of that half second, through OpenVINS's `VioManager::initialize_with_gt`; this is what
+  OpenVINS's static initializer computes and how Basalt starts. `init_max_features` is set to `num_pts`, because
+  only OpenVINS's own initializer raises the tracker's feature count after the start. `--init openvins` runs
+  OpenVINS's own initializer instead (with `init_dyn_use: true`, `init_window_time: 2.0`); with the 1 kHz IMU its
+  dynamic method costs about half a second per image until it succeeds.
 
   The Kalibr files are written from `calibration.json`: undistorted pinhole cameras, `T_imu_cam` from `T_b_s`
   (the body frame is the right IMU). The IMU noise is the one OpenVINS ships with that configuration

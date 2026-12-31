@@ -4,7 +4,7 @@
  * ros1_serial_msckf.cpp does this from a ROS bag through ROS1Visualizer. This program feeds the same estimator
  * (VioManager, unchanged, with its own KLT tracker) the same way, without ROS:
  *
- *   kosha_serial_msckf <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder>
+ *   kosha_serial_msckf <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder> [standstill|openvins]
  *
  *   frames.csv  one line per image time: timestamp [ns],<cam0 image>[,<cam1 image>]
  *   imu.csv     timestamp [ns], gyro xyz [rad/s], accel xyz [m/s^2]   (ASL layout; header lines are skipped)
@@ -12,6 +12,14 @@
  * As ROS1Visualizer: an image is dropped when it comes sooner than 1 / track_frequency after the last one; the
  * images wait in a queue and are processed once an IMU sample is newer than the image time (with the current
  * camera-IMU time offset); the masks of the config are used, else empty masks.
+ * Start of the filter (5th argument):
+ *   standstill (default)  the recording starts at rest: the filter is started 0.5 s after the first image with zero
+ *                         velocity, zero biases and the attitude from the mean accelerometer reading of that time
+ *                         (what OpenVINS's static initializer computes), through VioManager::initialize_with_gt.
+ *                         The images of that half second are not used.
+ *   openvins              OpenVINS's own initializer (init_* of the config), tried on every image until it succeeds.
+ *                         Its dynamic method costs about half a second per try with a 1 kHz IMU.
+ *
  * The images are read from disk by background threads, a few frames ahead of the estimator (KOSHA_READ_AHEAD frames,
  * default 24; 0 reads them in the main thread): a network volume is slow per file, not in parallel. What the estimator
  * gets, and in which order, does not change.
@@ -147,13 +155,19 @@ double seconds_since(const std::chrono::steady_clock::time_point &t0) {
 int main(int argc, char **argv) {
 
   if (argc < 5) {
-    std::printf("usage: %s <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder>\n", argv[0]);
+    std::printf("usage: %s <estimator_config.yaml> <frames.csv> <imu.csv> <output-folder> [standstill|openvins]\n", argv[0]);
     return EXIT_FAILURE;
   }
   const std::string config_path = argv[1];
   const std::string frames_path = argv[2];
   const std::string imu_path = argv[3];
   const std::string out_dir = argv[4];
+  const std::string init_mode = (argc > 5) ? argv[5] : "standstill";
+  if (init_mode != "standstill" && init_mode != "openvins") {
+    std::printf("ERROR: the start is standstill or openvins, not %s\n", init_mode.c_str());
+    return EXIT_FAILURE;
+  }
+  const bool standstill = (init_mode == "standstill");
   // Line-buffered: the Python runner reads this through a pipe and must see every line as it is printed
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
 
@@ -217,10 +231,28 @@ int main(int argc, char **argv) {
 
   // As ROS1Visualizer: an image that comes sooner than 1 / track_frequency after the last used one is dropped.
   // This depends on the image times only, so it is decided here and the dropped images are never read.
+  // Standstill start: the filter starts at the first IMU sample 0.5 s after the first image (and after the first
+  // IMU sample); the images up to then are not used (keep = 2).
+  const int64_t standstill_window_ns = 500000000LL;
+  int64_t t_start_ns = 0;
+  if (standstill) {
+    t_start_ns = std::max(frames.front().t_ns, imu.front().t_ns) + standstill_window_ns;
+    if (t_start_ns >= imu.back().t_ns || t_start_ns >= frames.back().t_ns) {
+      std::printf("ERROR: the data is shorter than the standstill start (0.5 s)\n");
+      return EXIT_FAILURE;
+    }
+  }
+  bool started = false;
+  size_t num_before_start = 0;
   std::vector<char> keep(frames.size(), 1);
   {
     double last_camera_time = -1.0;
     for (size_t j = 0; j < frames.size(); j++) {
+      if (standstill && frames[j].t_ns <= t_start_ns) {
+        keep[j] = 2;
+        num_before_start++;
+        continue;
+      }
       const double timestamp = to_sec(frames[j].t_ns);
       if (last_camera_time >= 0.0 && timestamp < last_camera_time + time_delta)
         keep[j] = 0;
@@ -244,7 +276,7 @@ int main(int argc, char **argv) {
   auto fill_reading = [&]() {
     while (read_ahead > 0 && reading.size() < read_ahead && next_to_read < frames.size()) {
       const size_t j = next_to_read++;
-      if (keep[j])
+      if (keep[j] == 1)
         reading.emplace_back(j, std::async(std::launch::async, load_images, j));
     }
   };
@@ -264,8 +296,9 @@ int main(int argc, char **argv) {
       const Frame &frame = frames[next_frame];
       const size_t index = next_frame++;
       const double timestamp = to_sec(frame.t_ns);
-      if (!keep[index]) {
-        num_dropped++; // as ROS1Visualizer: faster than track_frequency
+      if (keep[index] != 1) {
+        if (keep[index] == 0)
+          num_dropped++; // as ROS1Visualizer: faster than track_frequency
         continue;
       }
       const auto t_load = std::chrono::steady_clock::now();
@@ -303,6 +336,40 @@ int main(int argc, char **argv) {
     sample.am = imu[i].accel;
     sys->feed_measurement_imu(sample);
 
+    // Standstill start at this IMU sample: attitude from the mean accelerometer reading of the last 0.5 s
+    if (standstill && !started && imu[i].t_ns >= t_start_ns) {
+      Eigen::Vector3d a_avg = Eigen::Vector3d::Zero(), w_avg = Eigen::Vector3d::Zero();
+      size_t count = 0;
+      for (size_t k = i + 1; k-- > 0 && imu[k].t_ns >= imu[i].t_ns - standstill_window_ns;) {
+        a_avg += imu[k].accel;
+        w_avg += imu[k].gyro;
+        count++;
+      }
+      a_avg /= (double)count;
+      w_avg /= (double)count;
+      // R_GtoI with the measured specific force (up, at rest) as its third column; the yaw is free
+      const Eigen::Vector3d z_axis = a_avg.normalized();
+      Eigen::Vector3d x_axis = Eigen::Vector3d::UnitX() - z_axis * z_axis.x();
+      if (x_axis.norm() < 0.1)
+        x_axis = Eigen::Vector3d::UnitY() - z_axis * z_axis.y();
+      x_axis.normalize();
+      Eigen::Matrix3d R_GtoI;
+      R_GtoI.col(0) = x_axis;
+      R_GtoI.col(1) = z_axis.cross(x_axis);
+      R_GtoI.col(2) = z_axis;
+      Eigen::Matrix<double, 17, 1> imustate = Eigen::Matrix<double, 17, 1>::Zero(); // time, q_GtoI, p, v, bg, ba
+      imustate(0) = sample.timestamp;
+      imustate.block(1, 0, 4, 1) = ov_core::rot_2_quat(R_GtoI);
+      sys->initialize_with_gt(imustate);
+      started = true;
+      std::printf("[kosha]: standstill start %.2f s after the first image: |accel| %.3f m/s^2 (gravity %.3f), "
+                  "|gyro| %.4f rad/s over %zu IMU samples; %zu images before it are not used\n",
+                  1e-9 * (double)(imu[i].t_ns - frames.front().t_ns), a_avg.norm(), params.gravity_mag, w_avg.norm(), count,
+                  num_before_start);
+      if (std::abs(a_avg.norm() - params.gravity_mag) > 0.5 || w_avg.norm() > 0.3)
+        std::printf("[kosha]: WARNING: the IMU does not look at rest in that time; try the start 'openvins'\n");
+    }
+
     // Images older than this IMU sample (in the camera clock) are processed
     const double timestamp_imu_inC = sample.timestamp - sys->get_state()->_calib_dt_CAMtoIMU->value()(0);
     while (!camera_queue.empty() && camera_queue.front().second.timestamp < timestamp_imu_inC) {
@@ -314,7 +381,7 @@ int main(int argc, char **argv) {
       process_s += seconds_since(t_process);
       num_processed++;
       if (!sys->initialized() && num_processed % 50 == 0) {
-        std::printf("[kosha]: image %zu / %zu, not initialized yet, %.1f images/s (per image: reading %.0f ms, openvins %.0f ms)\n",
+        std::printf("[kosha]: image %zu / %zu, no pose yet, %.1f images/s (per image: reading %.0f ms, openvins %.0f ms)\n",
                     index + 1, frames.size(), (double)num_processed / std::max(seconds_since(wall0), 1e-9),
                     1e3 * load_s / (double)num_processed, 1e3 * process_s / (double)num_processed);
       }
@@ -324,7 +391,7 @@ int main(int argc, char **argv) {
         continue;
       if (init_image < 0) {
         init_image = (long)index;
-        std::printf("[kosha]: Initialized (openvins) at image %zu (%.2f s after the first image)\n", index,
+        std::printf("[kosha]: Initialized (%s) at image %zu (%.2f s after the first image)\n", init_mode.c_str(), index,
                     message.timestamp - to_sec(frames.front().t_ns));
       }
 
@@ -422,9 +489,9 @@ int main(int argc, char **argv) {
   const double per_image = 1e3 / (double)std::max<size_t>(1, num_processed);
   std::printf("[kosha]: Stage times [ms per image]: images=%zu image_load=%.3f openvins=%.3f\n", num_processed, per_image * load_s,
               per_image * process_s);
-  std::printf("[kosha]: Run summary: frames=%zu processed=%zu dropped_by_track_frequency=%zu poses=%zu initialized_image=%ld "
+  std::printf("[kosha]: Run summary: frames=%zu processed=%zu before_start=%zu dropped_by_track_frequency=%zu poses=%zu initialized_image=%ld "
               "path_length_m=%.3f wall_s=%.1f\n",
-              frames.size(), num_processed, num_dropped, num_poses, init_image, distance, wall);
+              frames.size(), num_processed, num_before_start, num_dropped, num_poses, init_image, distance, wall);
 
   // 0: poses were written; 2: no pose at all; 3: diverged
   if (num_poses == 0)
