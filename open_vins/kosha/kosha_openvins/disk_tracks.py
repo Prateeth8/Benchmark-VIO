@@ -5,8 +5,13 @@ matching from kornia, new tracks on a grid, unmatched tracks followed by KLT
 optical flow; its MAGSAC++ outlier rejection is off unless --magsac) takes the place of OpenVINS's KLT
 tracker; everything after the tracker is OpenVINS, unchanged.
 
-As the KLT tracker does with `use_stereo: false`, every camera is tracked on
-its own: one front end per camera, with separate track ids. The images are
+The cameras are used as the KLT tracker uses them in the same configuration:
+  * `use_stereo: false` (LaMAria): every camera is tracked on its own, one
+    front end per camera with separate track ids;
+  * `use_stereo: true` (EuRoC): the tracks of cam0 are matched into cam1 with
+    LightGlue and checked against the epipolar geometry of the calibrated
+    rig; a matched track is observed in both cameras under one id.
+The images are
 preprocessed as in Basalt-VIO-Kosha (CLAHE, bilateral filter, unsharp mask).
 
 run_frontend writes tracks/<image name>.bin for every image (tracks_io.py:
@@ -52,19 +57,23 @@ def _to_gray_tensor(img, device):
 
 def _single_camera(rig, cam: int):
     """The rig with camera `cam` only (the front end then tracks that camera alone)."""
+    if hasattr(rig, "cameras"):  # cameras.CameraRig
+        return type(rig)(rig.cameras[cam:cam + 1], rig.T_imu_cam[cam:cam + 1], rig.source)
     return type(rig)(rig.K[cam:cam + 1], rig.size[cam:cam + 1], rig.T_imu_cam[cam:cam + 1],
                      dict(rig.imu_noise), rig.source)
 
 
-def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Path, cpu_count) -> dict:
+def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Path, cpu_count,
+                 stereo: bool = False) -> dict:
     """DISK + LightGlue over the first `num_frames` frames of `cameras` cameras. Returns the summary
-    (also written to tracks.json)."""
+    (also written to tracks.json). stereo: cam0 tracks matched into cam1 (else every camera on its own)."""
     import cv2
     import torch
 
     from .frontend import FrontendConfig, LearnedFrontend
     from .preprocess import ImagePreprocessor, PreprocessConfig
     from .reports import ResourceMonitor
+    from .stereo import StereoConfig
     from .tracks_io import write_tracks
 
     torch.manual_seed(0)
@@ -74,12 +83,17 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
 
     cfg = FrontendConfig(max_detections=args.max_detections, grid_size=args.grid_size, magsac=args.magsac)
     pre_cfg = PreprocessConfig(enable=not args.no_preprocess)
-    frontends = [LearnedFrontend(_single_camera(rig, cam), cfg, args.device) for cam in range(cameras)]
+    stereo = stereo and cameras == 2
+    if stereo:
+        frontends = [LearnedFrontend(rig, cfg, args.device, StereoConfig(mode="lightglue"))]
+    else:
+        frontends = [LearnedFrontend(_single_camera(rig, cam), cfg, args.device) for cam in range(cameras)]
     preprocessor = ImagePreprocessor(pre_cfg)
     device = frontends[0].device
     description = ("DISK + LightGlue" + (" + MAGSAC++" if cfg.magsac else " (no outlier rejection)")
                    + (f", unmatched tracks followed by optical flow for up to {cfg.klt_max_age} frames"
-                      if cfg.klt_fallback else "") + f"; {cameras} camera(s), each tracked on its own")
+                      if cfg.klt_fallback else "") + (f"; cam0 tracked, its tracks matched into cam1 (LightGlue, epipolar check)" if stereo
+                      else f"; {cameras} camera(s), each tracked on its own"))
     print(f"front end: {description}")
     print(f"device: {device}, frames: {num_frames}, preprocessing: "
           + ("CLAHE -> bilateral -> unsharp mask" if pre_cfg.enable else "off"))
@@ -101,12 +115,13 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
     imu_t = dataset.imu_t_ns
     totals = {"image_load": 0.0, "preprocess": 0.0}
     sums = np.zeros(6)  # detected, matched, tracked, optical flow, new, tracks  (all cameras)
+    num_stereo = 0
     ages, records, num_sudden, prev_t = [], 0, 0, None
     started = last_print = time.perf_counter()
     loader = dataset.iter_images(range(num_frames), workers=args.io_workers)
     monitor = ResourceMonitor()
     with monitor, open(out_dir / "frame_stats.csv", "w", buffering=1) as stats:
-        stats.write("frame,t_ns," + ",".join(f"cam{c}_{k}" for c in range(cameras)
+        stats.write("frame,t_ns," + ",".join(f"cam{c}_{k}" for c in range(len(frontends))
                                              for k in ("detected", "tracked", "matched", "klt", "new", "tracks"))
                     + ",track_age,sudden_motion,total_ms\n")
         for i in range(num_frames):
@@ -127,9 +142,15 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
 
             ids, points, cells, frame_ages = [], [], [], []
             for cam, fe in enumerate(frontends):
-                obs = fe.process([pre.images[cam]], sudden_motion=pre.sudden_motion)
-                ids.append(np.asarray(obs.ids[0], dtype=np.int64) + cam * ID_STRIDE)
-                points.append(obs.points[0])
+                if stereo:
+                    obs = fe.process(pre.images, sudden_motion=pre.sudden_motion)
+                    ids = [np.asarray(v, dtype=np.int64) for v in obs.ids]  # cam1: the ids of its cam0 tracks
+                    points = list(obs.points)
+                    num_stereo += len(ids[1]) if len(ids) > 1 else 0
+                else:
+                    obs = fe.process([pre.images[cam]], sudden_motion=pre.sudden_motion)
+                    ids.append(np.asarray(obs.ids[0], dtype=np.int64) + cam * ID_STRIDE)
+                    points.append(obs.points[0])
                 sums += [obs.num_detected, obs.num_matched, obs.num_tracked, obs.num_klt, obs.num_new, len(obs.ids[0])]
                 cells += [obs.num_detected, obs.num_tracked, obs.num_matched, obs.num_klt, obs.num_new, len(obs.ids[0])]
                 if np.isfinite(obs.track_age):
@@ -156,6 +177,8 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
         "utilization": monitor.summary(),
         "frames": num_frames,
         "cameras": cameras,
+        "stereo": "LightGlue matches of the cam0 tracks in cam1" if stereo else "off (every camera on its own)",
+        "stereo_per_frame": num_stereo / n if stereo else None,
         "records": records,
         "device": str(device),
         "config": asdict(cfg),
@@ -178,6 +201,8 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
     print(f"tracks per frame (all cameras): {m['tracks']:.1f} ({m['tracked']:.1f} continued, of them "
           f"{m['optical_flow']:.1f} by plain optical flow; {m['new']:.1f} new); "
           f"median track age {summary['median_track_age_frames']} frames")
+    if stereo:
+        print(f"stereo: {num_stereo / n:.1f} of the cam0 tracks per frame also observed in cam1")
     if u.get("samples"):
         print(f"utilization: {u['cpu_cores_mean']:.1f} CPU cores (max {u['cpu_cores_max']:.1f})"
               + (f", GPU {u['gpu_util_mean']:.0f} % (max {u['gpu_util_max']:.0f} %), "

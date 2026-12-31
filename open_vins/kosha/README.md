@@ -119,5 +119,11 @@ image: a small tracker class in the runner (`TrackExternal`) takes the place of 
 into the same feature database, so the initializer, the MSCKF and SLAM updates and the configuration are the ones
 of the baseline. No OpenVINS source file is changed. As in the baseline, each camera is tracked on its own.
 
-Results go to `<run-name>/lamaria/<sequence>/disk/`, with the same files plus `tracks/`, `tracks.json` and
+On EuRoC (`FRONTEND=disk bash scripts/run_benchmark.sh euroc`) the cameras are read from OpenVINS's
+`config/euroc_mav/kalibr_imucam_chain.yaml` (pinhole + radtan) and, as that configuration has `use_stereo: true`,
+the front end runs in stereo: cam0 is tracked and its tracks are matched into cam1 with LightGlue and checked
+against the epipolar geometry of the rig, so a matched track is observed in both cameras under one id, which is
+what OpenVINS's stereo KLT produces.
+
+Results go to `<run-name>/<dataset>/<sequence>/disk/`, with the same files plus `tracks/`, `tracks.json` and
 `frame_stats.csv`; `latency.csv` has the front-end stages (with GPU utilization) and OpenVINS's stages.

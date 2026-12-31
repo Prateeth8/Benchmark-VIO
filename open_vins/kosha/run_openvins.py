@@ -7,6 +7,7 @@ compare the trajectory with the ground truth.
     python run_openvins.py R_01_easy --max-frames 400    the first 400 frames
     python run_openvins.py R_01_easy --cameras 1         monocular
     python run_openvins.py R_01_easy --frontend disk     DISK + LightGlue tracks in place of OpenVINS's KLT tracker
+    python run_openvins.py --dataset euroc --frontend disk       the same on EuRoC (stereo, as its configuration)
     python run_openvins.py --dataset euroc               EuRoC machine hall, MH_01 ... MH_05
     python run_openvins.py --dataset euroc MH_01_easy    one of them
     python run_openvins.py --dataset tumvi               TUM-VI: every corridor / room bag that is there
@@ -23,7 +24,7 @@ OpenVINS (ov_core, ov_init, ov_msckf) is built without ROS and is not changed:
 its own KLT tracker, initializer and MSCKF run. kosha_serial_msckf feeds it
 the image files and the IMU the way its ROS serial node does from a bag.
 
---frontend disk (LaMAria): the front end of Basalt-VIO-Kosha (DISK keypoints, LightGlue matching, KLT optical flow for the
+--frontend disk (LaMAria, EuRoC): the front end of Basalt-VIO-Kosha (DISK keypoints, LightGlue matching, KLT optical flow for the
 tracks LightGlue does not match; kornia; no MAGSAC++ unless --magsac)
 finds the tracks of every image first (kosha_openvins/disk_tracks.py, on the GPU), and kosha_serial_msckf gives
 them to OpenVINS in place of the points of its KLT tracker. Everything after the tracker is the same.
@@ -293,8 +294,8 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
                 raise FileNotFoundError(f"{path} does not exist")
     gt_path = gt_path if gt_path.is_file() else None
     variant = VARIANTS[args.frontend]
-    if args.frontend != "klt" and args.dataset != "lamaria":
-        raise SystemExit("--frontend disk runs on LaMAria for now (the front end needs pinhole cameras)")
+    if args.frontend != "klt" and args.dataset == "tumvi":
+        raise SystemExit("--frontend disk runs on LaMAria and EuRoC for now")
     out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / variant
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"dataset {args.dataset}, sequence {tag}, OpenVINS "
@@ -361,7 +362,14 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
     front, tracks_dir = {}, None
     if args.frontend == "disk":
         from kosha_openvins.disk_tracks import run_frontend
-        front = run_frontend(args, dataset, rig, cameras, num_frames, out_dir, info["machine"]["cpu_count"])
+        front_rig, stereo = rig, False
+        if rig is None:
+            # the calibration and the camera use (stereo) of the OpenVINS configuration of this run
+            from kosha_openvins.cameras import rig_from_kalibr
+            front_rig = rig_from_kalibr(str(config.parent / "kalibr_imucam_chain.yaml"), cameras)
+            stereo = re.search(r"^use_stereo:\s*true", config.read_text(), re.M) is not None
+        front = run_frontend(args, dataset, front_rig, cameras, num_frames, out_dir, info["machine"]["cpu_count"],
+                             stereo)
         info["frontend"] = front
         save_info()
         tracks_dir = out_dir / "tracks"
