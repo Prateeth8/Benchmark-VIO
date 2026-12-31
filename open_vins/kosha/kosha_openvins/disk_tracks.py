@@ -8,7 +8,7 @@ tracker; everything after the tracker is OpenVINS, unchanged.
 The cameras are used as the KLT tracker uses them in the same configuration:
   * `use_stereo: false` (LaMAria): every camera is tracked on its own, one
     front end per camera with separate track ids;
-  * `use_stereo: true` (EuRoC): the tracks of cam0 are matched into cam1 with
+  * `use_stereo: true` (EuRoC, TUM-VI): the tracks of cam0 are matched into cam1 with
     LightGlue and checked against the epipolar geometry of the calibrated
     rig; a matched track is observed in both cameras under one id.
 The images are
@@ -81,7 +81,9 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
         torch.set_num_threads(int(cpu_count))
         cv2.setNumThreads(int(cpu_count))
 
-    cfg = FrontendConfig(max_detections=args.max_detections, grid_size=args.grid_size, magsac=args.magsac)
+    torch.backends.cudnn.benchmark = True  # the images of a run have one size
+    cfg = FrontendConfig(max_detections=args.max_detections, grid_size=args.grid_size, magsac=args.magsac,
+                         lg_mixed_precision=not args.fp32_matcher)
     pre_cfg = PreprocessConfig(enable=not args.no_preprocess)
     stereo = stereo and cameras == 2
     if stereo:
@@ -165,8 +167,11 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
             now = time.perf_counter()
             if now - last_print > 10.0 or i + 1 == num_frames:
                 last_print = now
+                stage = {**totals, **timings()}
                 print(f"front end: frame {i + 1} / {num_frames}, {(i + 1) / (now - started):.1f} frames/s, "
-                      f"{sum(len(v) for v in ids)} tracks", flush=True)
+                      f"{sum(len(v) for v in ids)} tracks (ms per frame: "
+                      + ", ".join(f"{k} {1000.0 * v / (i + 1):.0f}" for k, v in stage.items() if v > 0) + ")",
+                      flush=True)
     loader.close()
     elapsed = time.perf_counter() - started
 

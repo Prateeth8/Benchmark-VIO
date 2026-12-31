@@ -1,7 +1,8 @@
 """Learned visual front end: DISK keypoints, LightGlue matching and MAGSAC++
 outlier rejection. This is kosha_vio/frontend.py of Basalt-VIO-Kosha (its
 ``--frontend disk``), unchanged apart from this text and the switch
-``FrontendConfig.magsac`` (off: every LightGlue match and flow track is kept): there it replaces
+``FrontendConfig.magsac`` (off: every LightGlue match and flow track is kept), one DISK pass for
+cameras of the same size and ``FrontendConfig.lg_mixed_precision``: there it replaces
 Basalt's patch-based optical flow, here the optical flow of OpenVIO's feature
 tracker. It produces for every camera a map ``track id -> pixel position``,
 where one id denotes one landmark across cameras and frames; run_openvio.py
@@ -63,6 +64,7 @@ class FrontendConfig:
     lg_filter_threshold: float = 0.1
     lg_depth_confidence: float = 0.95
     lg_width_confidence: float = 0.99
+    lg_mixed_precision: bool = True  # half precision for LightGlue on CUDA (as `amp` for DISK)
 
     # MAGSAC++ (temporal verification)
     magsac: bool = True  # False: no outlier rejection (variant "DISK")
@@ -165,6 +167,7 @@ class LearnedFrontend:
                     filter_threshold=self.cfg.lg_filter_threshold,
                     depth_confidence=self.cfg.lg_depth_confidence,
                     width_confidence=self.cfg.lg_width_confidence,
+                    mp=self.cfg.lg_mixed_precision and self.device.type == "cuda",
                 )
             )
             .to(self.device)
@@ -234,33 +237,39 @@ class LearnedFrontend:
 
     # ------------------------------------------------------------ detection --
 
-    def _detect(self, image: torch.Tensor):
-        """image (1,1,H,W) -> keypoints (N,2), descriptors (N,D), scores (N,)."""
+    def _detect(self, images: Sequence[torch.Tensor]):
+        """images (1,1,H,W) -> per image: keypoints (N,2), descriptors (N,D),
+        scores (N,). Images of the same size go through DISK in one pass."""
         cfg = self.cfg
-        h, w = image.shape[-2:]
-        rgb = image.repeat(1, 3, 1, 1)
+        if len(images) > 1 and any(img.shape != images[0].shape for img in images):
+            return [self._detect([img])[0] for img in images]
+        h, w = images[0].shape[-2:]
+        rgb = torch.cat(list(images), dim=0).repeat(1, 3, 1, 1)
 
         use_amp = cfg.amp and self.device.type == "cuda"
         with torch.autocast(device_type=self.device.type, enabled=use_amp):
-            f = self.disk(
+            found = self.disk(
                 rgb,
                 n=cfg.max_detections,
                 window_size=cfg.detection_window,
                 score_threshold=cfg.score_threshold,
                 pad_if_not_divisible=True,
-            )[0]
+            )
 
-        k = f.keypoints.float()
-        d = f.descriptors.float()
-        s = f.detection_scores.float()
+        out = []
         b = cfg.border
-        keep = (
-            (k[:, 0] >= b)
-            & (k[:, 0] <= w - 1 - b)
-            & (k[:, 1] >= b)
-            & (k[:, 1] <= h - 1 - b)
-        )
-        return k[keep], d[keep], s[keep]
+        for f in found:
+            k = f.keypoints.float()
+            d = f.descriptors.float()
+            s = f.detection_scores.float()
+            keep = (
+                (k[:, 0] >= b)
+                & (k[:, 0] <= w - 1 - b)
+                & (k[:, 1] >= b)
+                & (k[:, 1] <= h - 1 - b)
+            )
+            out.append((k[keep], d[keep], s[keep]))
+        return out
 
     # ------------------------------------------------------------- matching --
 
@@ -428,7 +437,7 @@ class LearnedFrontend:
         t0 = self._now()
         # cam1 keypoints are only needed for the LightGlue stereo matches
         n_detect = 2 if self._use_lightglue_stereo else 1
-        feats = [self._detect(img) for img in images[:n_detect]]
+        feats = self._detect(images[:n_detect])
         self.timings["detect"] += self._now() - t0
         k0, d0, s0 = feats[0]
         self._last_feats = (k0, d0, (images[0].shape[-1], images[0].shape[-2]))

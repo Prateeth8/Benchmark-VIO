@@ -11,6 +11,7 @@ compare the trajectory with the ground truth.
     python run_openvins.py --dataset euroc               EuRoC machine hall, MH_01 ... MH_05
     python run_openvins.py --dataset euroc MH_01_easy    one of them
     python run_openvins.py --dataset tumvi               TUM-VI: every corridor / room bag that is there
+    python run_openvins.py --dataset tumvi --frontend disk       DISK + LightGlue tracks on TUM-VI (stereo, masks)
 
     reads   $LAMARIA_ROOT/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}
             (default /workspace/prateeth/lamaria/data/training)
@@ -24,7 +25,7 @@ OpenVINS (ov_core, ov_init, ov_msckf) is built without ROS and is not changed:
 its own KLT tracker, initializer and MSCKF run. kosha_serial_msckf feeds it
 the image files and the IMU the way its ROS serial node does from a bag.
 
---frontend disk (LaMAria, EuRoC): the front end of Basalt-VIO-Kosha (DISK keypoints, LightGlue matching, KLT optical flow for the
+--frontend disk: the front end of Basalt-VIO-Kosha (DISK keypoints, LightGlue matching, KLT optical flow for the
 tracks LightGlue does not match; kornia; no MAGSAC++ unless --magsac)
 finds the tracks of every image first (kosha_openvins/disk_tracks.py, on the GPU), and kosha_serial_msckf gives
 them to OpenVINS in place of the points of its KLT tracker. Everything after the tracker is the same.
@@ -99,6 +100,8 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--grid-size", type=int, default=40, help="disk: a new track at most once per cell of this size [px]")
     g.add_argument("--magsac", action="store_true",
                    help="disk: add MAGSAC++ outlier rejection (default: none, every LightGlue match and flow track is kept)")
+    g.add_argument("--fp32-matcher", action="store_true",
+                   help="disk: LightGlue in single precision (default: half precision on the GPU, faster)")
     g.add_argument("--no-preprocess", action="store_true", help="disk: no CLAHE / bilateral / unsharp mask")
     g.add_argument("--io-workers", type=int, default=16, help="disk: threads reading images ahead")
 
@@ -118,12 +121,16 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--imu-noise-scale", type=float, default=1.0)
     g.add_argument("--ov-set", action="append", default=[], metavar="KEY=VALUE",
                    help="set a key of estimator_config.yaml, e.g. --ov-set num_pts=300 (may be repeated)")
+    p.add_argument("--list", action="store_true", help="print the sequences this call would run and stop")
     args = p.parse_args()
     if not args.tags:
         from kosha_openvins import euroc, tumvi
         args.tags = list({"lamaria": LAMARIA_SEQUENCES, "euroc": euroc.SEQUENCES, "tumvi": tumvi.available()}[args.dataset])
         if not args.tags:
             p.error(f"no TUM-VI bag (dataset-<sequence>_512_16.bag) in {tumvi.bag_path('x').parent}")
+    if args.list:
+        print(" ".join(args.tags))
+        sys.exit(0)
     args.run_name = args.run_name or datetime.now().strftime("%Y%m%d_%H%M%S")
     args.command = " ".join(shlex.quote(a) for a in sys.argv)
     if args.gt and len(args.tags) > 1:
@@ -294,8 +301,6 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
                 raise FileNotFoundError(f"{path} does not exist")
     gt_path = gt_path if gt_path.is_file() else None
     variant = VARIANTS[args.frontend]
-    if args.frontend != "klt" and args.dataset == "tumvi":
-        raise SystemExit("--frontend disk runs on LaMAria and EuRoC for now")
     out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / variant
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"dataset {args.dataset}, sequence {tag}, OpenVINS "

@@ -9,7 +9,9 @@
 #   SEQUENCES="R_01_easy" bash scripts/run_benchmark.sh lamaria     chosen sequences
 #   EXTRA="--cameras 1" bash scripts/run_benchmark.sh lamaria       options of run_openvins.py
 #   RUN_NAME=baseline1 bash scripts/run_benchmark.sh lamaria        name of the result folder
-#   FRONTEND=disk bash scripts/run_benchmark.sh smoke|lamaria       DISK + LightGlue tracks in place of KLT (GPU)
+#   FRONTEND=disk bash scripts/run_benchmark.sh smoke|lamaria|euroc|tumvi   DISK + LightGlue tracks in place of KLT (GPU)
+#   JOBS=4 FRONTEND=disk bash scripts/run_benchmark.sh tumvi        4 sequences at a time (one log per sequence;
+#                                                                   the latency / utilization numbers are then shared)
 #
 # Output: $OUTPUT_ROOT/<run-name>/lamaria/<sequence>/baseline/ and, per run name, logs/, summary.md, summary.csv
 # (OUTPUT_ROOT default /workspace/prateeth/benchmark-vio-out/openvins).
@@ -43,6 +45,26 @@ run() {  # [run_openvins.py options]
   "$PYTHON" run_openvins.py ${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"} --dataset "$DATASET" --frontend "$FRONTEND" --run-name "$NAME" "$@" \
       ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$log"
   return "${PIPESTATUS[0]}"
+}
+
+run_parallel() {  # one run_openvins.py per sequence, $JOBS at a time
+  local seqs=(${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"}) pids=() failed=0 seq log pid
+  if [ "${#seqs[@]}" -eq 0 ]; then
+    read -r -a seqs <<< "$("$PYTHON" run_openvins.py --dataset "$DATASET" --list)"
+  fi
+  [ "${#seqs[@]}" -gt 0 ] || return 1
+  echo "=== $DATASET / OpenVINS $VARIANT, $JOBS at a time: ${seqs[*]}"
+  echo "    progress: tail -f $OUTPUT_ROOT/$NAME/logs/${DATASET}_${VARIANT}_*.log"
+  for seq in "${seqs[@]}"; do
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 2; done
+    log="$OUTPUT_ROOT/$NAME/logs/${DATASET}_${VARIANT}_${seq}.log"
+    echo "--- start $seq"
+    "$PYTHON" run_openvins.py "$seq" --dataset "$DATASET" --frontend "$FRONTEND" --run-name "$NAME" \
+        ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "$log" 2>&1 &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  return "$failed"
 }
 
 smoke() {
@@ -104,9 +126,9 @@ case "$STAGE" in
     DATASET="$STAGE"
     preflight
     status=0
-    run || status=1
+    if [ "${JOBS:-1}" -gt 1 ]; then run_parallel || status=1; else run || status=1; fi
     echo
     "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
-    [ "$status" -eq 0 ] || fail "a sequence did not finish (log: $OUTPUT_ROOT/$NAME/logs/${DATASET}_${VARIANT}.log)" ;;
+    [ "$status" -eq 0 ] || fail "a sequence did not finish (logs: $OUTPUT_ROOT/$NAME/logs/)" ;;
   *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -125,5 +125,14 @@ the front end runs in stereo: cam0 is tracked and its tracks are matched into ca
 against the epipolar geometry of the rig, so a matched track is observed in both cameras under one id, which is
 what OpenVINS's stereo KLT produces.
 
+On TUM-VI (`FRONTEND=disk bash scripts/run_benchmark.sh tumvi`) it is the same stereo mode with the fisheye
+(equidistant) cameras of `config/tum_vi/kalibr_imucam_chain.yaml`. That configuration has `use_mask: true`; as in
+the KLT tracker, a point on the masked part of an image (outside the fisheye circle) is not used.
+
+Speed: the two cameras of a stereo rig go through DISK in one pass and LightGlue runs in half precision on the GPU
+(`EXTRA="--fp32-matcher"`: single precision, as the LaMAria and EuRoC runs before this change). The progress line
+prints the time per frame of every stage. `JOBS=4` runs four sequences at a time, each with its own log
+(`logs/<dataset>_disk_<sequence>.log`); the latency and utilization numbers of such a run are of a shared machine.
+
 Results go to `<run-name>/<dataset>/<sequence>/disk/`, with the same files plus `tracks/`, `tracks.json` and
 `frame_stats.csv`; `latency.csv` has the front-end stages (with GPU utilization) and OpenVINS's stages.

@@ -177,9 +177,12 @@ public:
       throw std::runtime_error("cannot open the track file " + next_path);
     std::unordered_map<size_t, std::vector<cv::KeyPoint>> pts;
     std::unordered_map<size_t, std::vector<size_t>> ids;
-    for (int cam : message.sensor_ids) {
-      pts[(size_t)cam] = {};
-      ids[(size_t)cam] = {};
+    std::unordered_map<size_t, cv::Mat> masks; // as the KLT tracker: no point where the mask is set
+    for (size_t k = 0; k < message.sensor_ids.size(); k++) {
+      const size_t cam = (size_t)message.sensor_ids.at(k);
+      pts[cam] = {};
+      ids[cam] = {};
+      masks[cam] = message.masks.at(k);
     }
     struct Record {
       int32_t id, cam;
@@ -189,6 +192,10 @@ public:
       const size_t cam = (size_t)r.cam;
       if (r.id < 0 || pts.find(cam) == pts.end() || !std::isfinite(r.x) || !std::isfinite(r.y))
         continue; // a camera that is not used in this run
+      const cv::Mat &mask = masks.at(cam);
+      const int mx = (int)r.x, my = (int)r.y;
+      if (!mask.empty() && (mx < 0 || my < 0 || mx >= mask.cols || my >= mask.rows || mask.at<uint8_t>(my, mx) > 127))
+        continue; // masked part of the image (TUM-VI: outside the fisheye circle)
       const size_t id = id_offset + (size_t)r.id;
       const cv::Point2f npt = camera_calib.at(cam)->undistort_cv(cv::Point2f(r.x, r.y));
       database->update_feature(id, message.timestamp, cam, r.x, r.y, npt.x, npt.y);
