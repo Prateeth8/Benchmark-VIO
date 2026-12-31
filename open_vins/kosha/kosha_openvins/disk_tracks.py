@@ -1,8 +1,8 @@
 """DISK + LightGlue tracks for OpenVINS (--frontend disk).
 
 The front end of Basalt-VIO-Kosha (frontend.py: DISK keypoints and LightGlue
-matching from kornia, MAGSAC++ outlier rejection, new tracks on a grid,
-unmatched tracks followed by optical flow) takes the place of OpenVINS's KLT
+matching from kornia, new tracks on a grid, unmatched tracks followed by KLT
+optical flow; its MAGSAC++ outlier rejection is off unless --magsac) takes the place of OpenVINS's KLT
 tracker; everything after the tracker is OpenVINS, unchanged.
 
 As the KLT tracker does with `use_stereo: false`, every camera is tracked on
@@ -72,7 +72,7 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
         torch.set_num_threads(int(cpu_count))
         cv2.setNumThreads(int(cpu_count))
 
-    cfg = FrontendConfig(max_detections=args.max_detections, grid_size=args.grid_size, magsac=not args.no_magsac)
+    cfg = FrontendConfig(max_detections=args.max_detections, grid_size=args.grid_size, magsac=args.magsac)
     pre_cfg = PreprocessConfig(enable=not args.no_preprocess)
     frontends = [LearnedFrontend(_single_camera(rig, cam), cfg, args.device) for cam in range(cameras)]
     preprocessor = ImagePreprocessor(pre_cfg)

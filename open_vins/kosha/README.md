@@ -112,8 +112,8 @@ FRONTEND=disk RUN_NAME=disk1 bash scripts/run_benchmark.sh lamaria       # R_01_
 ```
 
 The tracker is the only part that changes. The front end of Basalt-VIO-Kosha (`kosha_openvins/frontend.py`: DISK
-keypoints and LightGlue matching from kornia, MAGSAC++ outlier rejection, new tracks on a 40 px grid, unmatched
-tracks followed by optical flow) first finds the tracks of every image on the GPU and writes them to
+keypoints and LightGlue matching from kornia, new tracks on a 40 px grid, tracks LightGlue does not match
+followed by KLT optical flow; its MAGSAC++ outlier rejection is off, `EXTRA="--magsac"` switches it on) first finds the tracks of every image on the GPU and writes them to
 `tracks/<image>.bin`. `kosha_serial_msckf` then gives those points to OpenVINS as the feature observations of each
 image: a small tracker class in the runner (`TrackExternal`) takes the place of `VioManager`'s KLT tracker and writes
 into the same feature database, so the initializer, the MSCKF and SLAM updates and the configuration are the ones

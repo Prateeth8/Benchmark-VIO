@@ -23,7 +23,8 @@ OpenVINS (ov_core, ov_init, ov_msckf) is built without ROS and is not changed:
 its own KLT tracker, initializer and MSCKF run. kosha_serial_msckf feeds it
 the image files and the IMU the way its ROS serial node does from a bag.
 
---frontend disk (LaMAria): the front end of Basalt-VIO-Kosha (DISK keypoints, LightGlue matching, MAGSAC++; kornia)
+--frontend disk (LaMAria): the front end of Basalt-VIO-Kosha (DISK keypoints, LightGlue matching, KLT optical flow for the
+tracks LightGlue does not match; kornia; no MAGSAC++ unless --magsac)
 finds the tracks of every image first (kosha_openvins/disk_tracks.py, on the GPU), and kosha_serial_msckf gives
 them to OpenVINS in place of the points of its KLT tracker. Everything after the tracker is the same.
 
@@ -90,12 +91,13 @@ def parse_args() -> argparse.Namespace:
 
     g = p.add_argument_group("front end")
     g.add_argument("--frontend", choices=["klt", "disk"], default="klt",
-                   help="klt: OpenVINS's own KLT tracker (the baseline); disk: DISK + LightGlue + MAGSAC++ tracks "
-                        "(the front end of Basalt-VIO-Kosha) in place of it")
+                   help="klt: OpenVINS's own KLT tracker (the baseline); disk: DISK + LightGlue tracks, unmatched tracks "
+                        "followed by KLT optical flow (the front end of Basalt-VIO-Kosha without MAGSAC++), in place of it")
     g.add_argument("--device", default=None, help="disk: cuda / cuda:0 / cpu (default: cuda when available)")
     g.add_argument("--max-detections", type=int, default=1024, help="disk: DISK keypoints per image")
     g.add_argument("--grid-size", type=int, default=40, help="disk: a new track at most once per cell of this size [px]")
-    g.add_argument("--no-magsac", action="store_true", help="disk: no MAGSAC++ outlier rejection")
+    g.add_argument("--magsac", action="store_true",
+                   help="disk: add MAGSAC++ outlier rejection (default: none, every LightGlue match and flow track is kept)")
     g.add_argument("--no-preprocess", action="store_true", help="disk: no CLAHE / bilateral / unsharp mask")
     g.add_argument("--io-workers", type=int, default=16, help="disk: threads reading images ahead")
 
