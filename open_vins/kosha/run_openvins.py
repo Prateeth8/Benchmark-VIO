@@ -8,7 +8,7 @@ compare the trajectory with the ground truth.
     python run_openvins.py R_01_easy --cameras 1         monocular
     python run_openvins.py --dataset euroc               EuRoC machine hall, MH_01 ... MH_05
     python run_openvins.py --dataset euroc MH_01_easy    one of them
-    python run_openvins.py --dataset tumvi               TUM-VI corridor1 ... corridor6
+    python run_openvins.py --dataset tumvi               TUM-VI: every corridor / room bag that is there
 
     reads   $LAMARIA_ROOT/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}
             (default /workspace/prateeth/lamaria/data/training)
@@ -66,7 +66,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="OpenVINS (unmodified) on LaMAria, with the outputs of the benchmark")
     p.add_argument("tags", nargs="*", metavar="SEQUENCE",
                    help=f"default: {' '.join(LAMARIA_SEQUENCES)} (lamaria), MH_01_easy ... MH_05_difficult (euroc), "
-                        "corridor1 ... corridor6 (tumvi)")
+                        "the corridor and room bags that are there (tumvi)")
     p.add_argument("--dataset", choices=["lamaria", "euroc", "tumvi"], default="lamaria")
     p.add_argument("--data-root", default=os.environ.get("LAMARIA_ROOT", DEFAULT_LAMARIA_ROOT))
     p.add_argument("--output-root", default=os.environ.get("OUTPUT_ROOT", DEFAULT_OUTPUT_ROOT))
@@ -102,7 +102,9 @@ def parse_args() -> argparse.Namespace:
     args = p.parse_args()
     if not args.tags:
         from kosha_openvins import euroc, tumvi
-        args.tags = list({"lamaria": LAMARIA_SEQUENCES, "euroc": euroc.SEQUENCES, "tumvi": tumvi.SEQUENCES}[args.dataset])
+        args.tags = list({"lamaria": LAMARIA_SEQUENCES, "euroc": euroc.SEQUENCES, "tumvi": tumvi.available()}[args.dataset])
+        if not args.tags:
+            p.error(f"no TUM-VI bag (dataset-<sequence>_512_16.bag) in {tumvi.bag_path('x').parent}")
     args.run_name = args.run_name or datetime.now().strftime("%Y%m%d_%H%M%S")
     args.command = " ".join(shlex.quote(a) for a in sys.argv)
     if args.gt and len(args.tags) > 1:

@@ -4,7 +4,7 @@
 #   bash scripts/run_benchmark.sh smoke      400 frames of R_01_easy; checks that every output is there
 #   bash scripts/run_benchmark.sh lamaria    R_01_easy and R_03_easy, complete, against the ground truth
 #   bash scripts/run_benchmark.sh euroc      EuRoC machine hall MH_01 ... MH_05 (unpacked from machine_hall.zip)
-#   bash scripts/run_benchmark.sh tumvi      TUM-VI corridor1 ... corridor6 (read from the bags)
+#   bash scripts/run_benchmark.sh tumvi      TUM-VI: the corridor and room bags that are there
 #
 #   SEQUENCES="R_01_easy" bash scripts/run_benchmark.sh lamaria     chosen sequences
 #   EXTRA="--cameras 1" bash scripts/run_benchmark.sh lamaria       options of run_openvins.py

@@ -87,10 +87,10 @@ initializer, its calibration), unchanged except for the timing file of the run. 
 `mav0/state_groundtruth_estimate0/data.csv` (pose of the IMU frame). The outputs are the same files, under
 `<run-name>/euroc/<sequence>/baseline/`.
 
-## TUM-VI corridors
+## TUM-VI (corridor and room sequences)
 
 ```bash
-bash scripts/run_benchmark.sh tumvi                             # corridor1 ... corridor6
+bash scripts/run_benchmark.sh tumvi                             # every corridor<i> / room<i> bag that is there
 SEQUENCES="corridor1" bash scripts/run_benchmark.sh tumvi       # one sequence
 ```
 
@@ -98,7 +98,7 @@ SEQUENCES="corridor1" bash scripts/run_benchmark.sh tumvi       # one sequence
 `rosbags` package (no ROS) when a run needs it, into `$DATA_CACHE/tumvi/<sequence>`, and reused afterwards. It runs
 with the configuration OpenVINS ships for TUM-VI (`config/tum_vi`: fisheye cameras, stereo KLT, masks, its static
 initializer), unchanged except for the timing file of the run. The ground truth is the motion-capture topic of the
-bag; it exists only at the start and the end of a corridor sequence, where the device is in the motion-capture
+bag; a room sequence has it throughout, but it exists only at the start and the end of a corridor sequence, where the device is in the motion-capture
 room, so the errors are over those parts (after one alignment of the whole trajectory). Its poses are those of the
 motion-capture marker, which is rotated against the IMU by a fixed rotation (about 84 degrees): that rotation is
 estimated from the data and removed before the rotation errors are computed (`--gt-sensor marker`, the default

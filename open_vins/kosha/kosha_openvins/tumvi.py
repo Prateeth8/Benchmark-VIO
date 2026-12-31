@@ -20,12 +20,17 @@ from pathlib import Path
 
 import numpy as np
 
-SEQUENCES = [f"corridor{i}" for i in range(1, 7)]
+SEQUENCES = [f"corridor{i}" for i in range(1, 7)] + [f"room{i}" for i in range(1, 7)]
 MARKER = "prepared.txt"
 
 
 def bag_path(sequence: str) -> Path:
     return Path(os.environ.get("TUMVI_BAGS", "/workspace/prateeth/tum-vi-v1-data")) / f"dataset-{sequence}_512_16.bag"
+
+
+def available() -> list:
+    """The sequences of SEQUENCES whose bag is in $TUMVI_BAGS."""
+    return [s for s in SEQUENCES if bag_path(s).is_file()]
 
 
 def cache(sequence: str) -> Path:
