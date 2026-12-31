@@ -147,10 +147,13 @@ def rig_from_kalibr(path: str, num_cams: int = 2) -> CameraRig:
         model = {"radtan": "PINHOLE_RADTAN", "equidistant": "FISHEYE_EQUIDISTANT"}.get(m.group(1) if m else "")
         if model is None:
             raise ValueError(f"{path}: cam{cam}: distortion model {m.group(1) if m else None!r} is not supported")
-        m = re.search(r"^\s*T_imu_cam:\s*\n((?:\s*-\s*\[.*?\]\s*\n?){4})", body, re.M)
+        # EuRoC's file has T_imu_cam (camera in IMU), TUM-VI's T_cam_imu (its inverse)
+        m = re.search(r"^\s*(T_imu_cam|T_cam_imu):\s*\n((?:\s*-\s*\[.*?\]\s*\n?){4})", body, re.M)
         if m is None:
-            raise ValueError(f"{path}: cam{cam} has no T_imu_cam (4 rows)")
-        T = np.asarray(_numbers(m.group(1)), dtype=np.float64).reshape(4, 4)
+            raise ValueError(f"{path}: cam{cam} has no T_imu_cam / T_cam_imu (4 rows)")
+        T = np.asarray(_numbers(m.group(2)), dtype=np.float64).reshape(4, 4)
+        if m.group(1) == "T_cam_imu":
+            T = np.linalg.inv(T)
         intrinsics, distortion, resolution = entry("intrinsics"), entry("distortion_coeffs"), entry("resolution")
         if len(intrinsics) != 4 or len(distortion) != 4 or len(resolution) != 2:
             raise ValueError(f"{path}: cam{cam}: unexpected intrinsics / distortion_coeffs / resolution")
