@@ -86,3 +86,17 @@ afterwards. It runs with the configuration OpenVINS ships for EuRoC (`config/eur
 initializer, its calibration), unchanged except for the timing file of the run. The ground truth is
 `mav0/state_groundtruth_estimate0/data.csv` (pose of the IMU frame). The outputs are the same files, under
 `<run-name>/euroc/<sequence>/baseline/`.
+
+## TUM-VI corridors
+
+```bash
+bash scripts/run_benchmark.sh tumvi                             # corridor1 ... corridor6
+SEQUENCES="corridor1" bash scripts/run_benchmark.sh tumvi       # one sequence
+```
+
+`$TUMVI_BAGS/dataset-<sequence>_512_16.bag` (default `/workspace/prateeth/tum-vi-v1-data`) is read with the
+`rosbags` package (no ROS) when a run needs it, into `$DATA_CACHE/tumvi/<sequence>`, and reused afterwards. It runs
+with the configuration OpenVINS ships for TUM-VI (`config/tum_vi`: fisheye cameras, stereo KLT, masks, its static
+initializer), unchanged except for the timing file of the run. The ground truth is the motion-capture topic of the
+bag; it exists only at the start and the end of a corridor sequence, where the device is in the motion-capture
+room, so the errors are over those parts (after one alignment of the whole trajectory).

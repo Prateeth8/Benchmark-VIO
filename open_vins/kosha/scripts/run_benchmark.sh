@@ -4,6 +4,7 @@
 #   bash scripts/run_benchmark.sh smoke      400 frames of R_01_easy; checks that every output is there
 #   bash scripts/run_benchmark.sh lamaria    R_01_easy and R_03_easy, complete, against the ground truth
 #   bash scripts/run_benchmark.sh euroc      EuRoC machine hall MH_01 ... MH_05 (unpacked from machine_hall.zip)
+#   bash scripts/run_benchmark.sh tumvi      TUM-VI corridor1 ... corridor6 (read from the bags)
 #
 #   SEQUENCES="R_01_easy" bash scripts/run_benchmark.sh lamaria     chosen sequences
 #   EXTRA="--cameras 1" bash scripts/run_benchmark.sh lamaria       options of run_openvins.py
@@ -96,7 +97,7 @@ PYEOF
 
 case "$STAGE" in
   smoke) preflight; smoke ;;
-  lamaria|euroc)
+  lamaria|euroc|tumvi)
     DATASET="$STAGE"
     preflight
     status=0
@@ -104,5 +105,5 @@ case "$STAGE" in
     echo
     "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
     [ "$status" -eq 0 ] || fail "a sequence did not finish (log: $OUTPUT_ROOT/$NAME/logs/${DATASET}_baseline.log)" ;;
-  *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
