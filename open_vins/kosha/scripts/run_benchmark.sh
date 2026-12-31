@@ -47,22 +47,49 @@ run() {  # [run_openvins.py options]
   return "${PIPESTATUS[0]}"
 }
 
-run_parallel() {  # one run_openvins.py per sequence, $JOBS at a time
-  local seqs=(${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"}) pids=() failed=0 seq log pid
+run_parallel() {  # one run_openvins.py per sequence, $JOBS at a time; progress of each on the terminal
+  local seqs=(${SEQUENCE_LIST[@]+"${SEQUENCE_LIST[@]}"}) pids=() started=() failed=0 seq pid waited
+  local logs="$OUTPUT_ROOT/$NAME/logs"
   if [ "${#seqs[@]}" -eq 0 ]; then
     read -r -a seqs <<< "$("$PYTHON" run_openvins.py --dataset "$DATASET" --list)"
   fi
   [ "${#seqs[@]}" -gt 0 ] || return 1
   echo "=== $DATASET / OpenVINS $VARIANT, $JOBS at a time: ${seqs[*]}"
-  echo "    progress: tail -f $OUTPUT_ROOT/$NAME/logs/${DATASET}_${VARIANT}_*.log"
+  echo "    logs: $logs/${DATASET}_${VARIANT}_<sequence>.log"
+
+  alive() {  # number of started runs that are still running
+    local n=0 p
+    for p in ${pids[@]+"${pids[@]}"}; do
+      if kill -0 "$p" 2>/dev/null; then n=$((n + 1)); fi
+    done
+    echo "$n"
+  }
+  progress() {  # the last line of the log of every started sequence
+    local i state
+    echo "--- $(date +%H:%M:%S)"
+    for i in "${!started[@]}"; do
+      state="done   "; if kill -0 "${pids[$i]}" 2>/dev/null; then state="running"; fi
+      printf '  %-10s %s  %s\n' "${started[$i]}" "$state" \
+        "$(tail -n 1 "$logs/${DATASET}_${VARIANT}_${started[$i]}.log" 2>/dev/null | cut -c1-160)"
+    done
+  }
+  pause() {  # 5 s; the progress every 30 s
+    sleep 5
+    waited=$((waited + 5))
+    if [ $((waited % 30)) -eq 0 ]; then progress; fi
+  }
+
+  waited=0
   for seq in "${seqs[@]}"; do
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 2; done
-    log="$OUTPUT_ROOT/$NAME/logs/${DATASET}_${VARIANT}_${seq}.log"
+    while [ "$(alive)" -ge "$JOBS" ]; do pause; done
     echo "--- start $seq"
     "$PYTHON" run_openvins.py "$seq" --dataset "$DATASET" --frontend "$FRONTEND" --run-name "$NAME" \
-        ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "$log" 2>&1 &
+        ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "$logs/${DATASET}_${VARIANT}_${seq}.log" 2>&1 &
     pids+=("$!")
+    started+=("$seq")
   done
+  while [ "$(alive)" -gt 0 ]; do pause; done
+  progress
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   return "$failed"
 }
