@@ -8,8 +8,11 @@
     euroc_calib  the calibration sequences with IMU  $EUROC_ZIPS/calibration_datasets.zip
     ego4d        every prepared clip                 video + IMU csv given to prepare_data.py
 
-TUM-VI, EuRoC and Ego4D are converted once by prepare_data.py into
-$PREPARED_ROOT/<dataset>/<sequence>/.
+TUM-VI and EuRoC sequences are extracted from the bag / zip by `resolve` when a
+run needs them (prepare.py), into the cache $DATA_CACHE on the pod's local
+disk; there is no separate preparation step. A conversion made earlier under
+$PREPARED_ROOT is used when it is there. Ego4D clips are made by
+prepare_data.py ego4d (they need a video and an IMU file named by hand).
 
 Calibration: LaMAria has a calibration.json per sequence (calibration.py);
 EuRoC and TUM-VI use the configurations OpenVIO ships, which hold the
@@ -33,6 +36,7 @@ DEFAULT_ROOTS = {
     "EUROC_ZIPS": "/workspace/prateeth/Euroc-Mav-Hall",
     "EGO4D_ROOT": "/workspace/prateeth/ego4d",
     "PREPARED_ROOT": "/workspace/prateeth/benchmark-vio-data",
+    "DATA_CACHE": "/root/openvio/data",
 }
 
 DATASETS = ("lamaria", "tumvi", "euroc", "euroc_calib", "ego4d")
@@ -47,6 +51,14 @@ def root(name: str) -> Path:
 
 def prepared(dataset: str, sequence: str = "") -> Path:
     return root("PREPARED_ROOT") / dataset / sequence
+
+
+def cache(dataset: str, sequence: str = "") -> Path:
+    return root("DATA_CACHE") / dataset / sequence
+
+
+class SkipSequence(Exception):
+    """The sequence cannot be run at all (e.g. a calibration sequence without IMU)."""
 
 
 def tumvi_bag(sequence: str) -> Path:
@@ -85,23 +97,26 @@ def sequences(dataset: str) -> List[str]:
         return list(TUMVI_SEQUENCES)
     if dataset == "euroc":
         return list(EUROC_SEQUENCES)
-    if dataset in ("euroc_calib", "ego4d"):
-        base = prepared(dataset)
+    if dataset == "euroc_calib":
+        from . import prepare
+
+        return prepare.euroc_members(dataset)  # the sequence archives in calibration_datasets.zip
+    if dataset == "ego4d":
         found = []
-        for d in sorted(base.iterdir()) if base.is_dir() else []:
-            asl = _asl_root(d) if d.is_dir() else None
-            if asl is None or not (asl / "imu0" / "data.csv").is_file():
-                continue  # e.g. the camera-only calibration sequences
-            if dataset == "ego4d" and not (d / "openvio.yaml").is_file():
-                continue
-            found.append(d.name)
+        for base in (prepared(dataset), cache(dataset)):
+            for d in sorted(base.iterdir()) if base.is_dir() else []:
+                asl = _asl_root(d) if d.is_dir() else None
+                if asl is not None and (asl / "imu0" / "data.csv").is_file() and (d / "openvio.yaml").is_file() \
+                        and d.name not in found:
+                    found.append(d.name)
         return found
     raise ValueError(f"unknown dataset {dataset!r} (one of {DATASETS})")
 
 
-def resolve(dataset: str, name: str) -> SequenceSpec:
-    """Where a sequence is and what it comes with. Raises FileNotFoundError
-    with the command that prepares it when it is not there."""
+def resolve(dataset: str, name: str, max_frames: int = 0, refresh: bool = False) -> SequenceSpec:
+    """Where a sequence is and what it comes with. A TUM-VI or EuRoC
+    sequence is extracted from its bag / zip first when it is not in the cache
+    with at least `max_frames` frames (0: the whole sequence)."""
     if dataset == "lamaria":
         seq = root("LAMARIA_ROOT") / name
         if not _has_asl(seq):
@@ -110,12 +125,22 @@ def resolve(dataset: str, name: str) -> SequenceSpec:
         return SequenceSpec(dataset, name, seq, None, seq / "calibration.json",
                             gt if gt.is_file() else None, "auto")
 
-    seq = prepared(dataset, name)
-    if not _has_asl(seq):
-        raise FileNotFoundError(
-            f"{dataset} sequence {name} is not prepared ({seq}). Run:\n"
-            f"  python {KOSHA / 'prepare_data.py'} {dataset}")
+    if dataset == "ego4d":
+        seq = next((d for d in (prepared(dataset, name), cache(dataset, name)) if _has_asl(d)), None)
+        if seq is None:
+            raise FileNotFoundError(
+                f"ego4d clip {name} is not there. Run:\n"
+                f"  python {KOSHA / 'prepare_data.py'} ego4d --video ... --imu ... --name {name}")
+    else:
+        from . import prepare
+
+        seq = prepare.ensure(dataset, name, max_frames, refresh)
     asl = _asl_root(seq)
+    if asl is None:
+        raise FileNotFoundError(f"{seq} has no cam0 folder")
+    if not (asl / "imu0" / "data.csv").is_file():
+        raise SkipSequence(f"{dataset} {name} has no IMU data (a camera-only calibration sequence): "
+                           "a visual-inertial run is not possible")
     if dataset == "tumvi":
         gt = seq / "gt" / "pose_gt.txt"
         return SequenceSpec(dataset, name, seq, OPENVIO / "config" / "tum_vi_stereo.yaml", None,

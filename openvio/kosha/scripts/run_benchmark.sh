@@ -5,9 +5,11 @@
 #                                            outputs of each and says which front ends work
 #   bash scripts/run_benchmark.sh small      the first 1000 frames of LaMAria R_01_easy with every front end
 #   bash scripts/run_benchmark.sh lamaria    R_01_easy, R_03_easy                      every front end, complete
-#   bash scripts/run_benchmark.sh tumvi      corridor1 ... corridor6                   (python prepare_data.py tumvi first)
-#   bash scripts/run_benchmark.sh euroc      MH_01 ... MH_05                           (python prepare_data.py euroc first)
-#   bash scripts/run_benchmark.sh euroc_calib  the EuRoC calibration sequences with IMU (prepare_data.py euroc_calib)
+#   bash scripts/run_benchmark.sh tumvi      corridor1 ... corridor6                   (read from the bags)
+#   bash scripts/run_benchmark.sh euroc      MH_01 ... MH_05                           (read from machine_hall.zip)
+#   bash scripts/run_benchmark.sh euroc_calib  the EuRoC calibration sequences with IMU (calibration_datasets.zip)
+# TUM-VI and EuRoC need no preparation: a run extracts its sequence (images to the local disk, $DATA_CACHE,
+# default /root/openvio/data) the first time and reuses it for the other front ends.
 #   bash scripts/run_benchmark.sh ego4d      every prepared Ego4D clip                 (prepare_data.py ego4d ...)
 #   bash scripts/run_benchmark.sh all        lamaria, tumvi, euroc, euroc_calib, ego4d, one after the other
 #
@@ -59,9 +61,9 @@ run() {  # <dataset> <frontend> [run_openvio.py options]: all (chosen) sequences
 
 dataset_runs() {  # <dataset> [options]
   local dataset="$1"; shift
-  # a dataset without (prepared) sequences is skipped, not failed
+  # a dataset whose source is not there (no zip, no prepared Ego4D clip) is skipped, not failed
   if ! "$PYTHON" -c "import sys; from kosha_openvio import datasets; sys.exit(0 if datasets.sequences('$dataset') else 3)"; then
-    echo "=== $dataset: no prepared sequences, skipped (python prepare_data.py $dataset)"
+    echo "=== $dataset: no sequences found, skipped"
     SKIPPED+=("$dataset")
     return 0
   fi
@@ -73,7 +75,7 @@ dataset_runs() {  # <dataset> [options]
 finish() {
   echo
   "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
-  [ ${#SKIPPED[@]} -eq 0 ] || echo "SKIPPED (not prepared): ${SKIPPED[*]}"
+  [ ${#SKIPPED[@]} -eq 0 ] || echo "SKIPPED (no sequences found): ${SKIPPED[*]}"
   if [ ${#FAILED[@]} -gt 0 ]; then
     echo "FAILED (dataset/front end; see $OUTPUT_ROOT/$NAME/logs): ${FAILED[*]}" >&2
     exit 1
@@ -184,5 +186,5 @@ case "$STAGE" in
     [ ${#SEQUENCE_LIST[@]} -eq 0 ] || fail "SEQUENCES applies to one dataset, not to 'all'"
     for dataset in lamaria tumvi euroc euroc_calib ego4d; do dataset_runs "$dataset"; done
     finish ;;
-  *) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

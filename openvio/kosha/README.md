@@ -46,19 +46,15 @@ bash /root/openvio/Benchmark-VIO/openvio/kosha/scripts/setup_pod.sh
 source /root/openvio/venv/bin/activate
 cd /root/openvio/Benchmark-VIO/openvio/kosha
 
-# 3. datasets -> ASL folders under /workspace/prateeth/benchmark-vio-data (once; LaMAria is used in place)
-python prepare_data.py tumvi          # the six corridor bags
-python prepare_data.py euroc          # machine_hall.zip
-python prepare_data.py euroc_calib    # calibration_datasets.zip
-
-# 4. first test: 400 frames of LaMAria R_01_easy with each of the six front ends
+# 3. first test: 400 frames of LaMAria R_01_easy with each of the six front ends
 bash scripts/run_benchmark.sh smoke
 
-# 5. the benchmark: every front end on every sequence
+# 4. the benchmark: every front end on every sequence. There is no data preparation step: a run reads its
+#    sequence from the bag / zip the first time (images cached on the local disk) and the other front ends reuse it.
 bash scripts/run_benchmark.sh lamaria        # R_01_easy, R_03_easy
-bash scripts/run_benchmark.sh tumvi          # corridor1 ... corridor6
-bash scripts/run_benchmark.sh euroc          # MH_01 ... MH_05
-bash scripts/run_benchmark.sh euroc_calib    # EuRoC calibration sequences (no ground truth)
+bash scripts/run_benchmark.sh tumvi          # corridor1 ... corridor6, from the bags
+bash scripts/run_benchmark.sh euroc          # MH_01 ... MH_05, from machine_hall.zip
+bash scripts/run_benchmark.sh euroc_calib    # from calibration_datasets.zip (no ground truth)
 bash scripts/run_benchmark.sh ego4d          # after the Ego4D steps below
 # or all five, one after the other, into one result folder:
 RUN_NAME=benchmark1 bash scripts/run_benchmark.sh all
@@ -152,20 +148,31 @@ equidistant fisheye), so the front end and the estimator use one calibration.
 
 ## Datasets
 
-`prepare_data.py` converts to ASL folders; `kosha_openvio/datasets.py` holds
-the paths (`LAMARIA_ROOT`, `TUMVI_BAGS`, `EUROC_ZIPS`, `PREPARED_ROOT`).
+The paths are in `kosha_openvio/datasets.py` (`LAMARIA_ROOT`, `TUMVI_BAGS`,
+`EUROC_ZIPS`). TUM-VI and EuRoC sequences are read from the bag / zip by the
+run that needs them (`kosha_openvio/prepare.py`). `vio` is C++ and reads PNG
+files, so the images are written once per sequence into a cache on the pod's
+local disk (`DATA_CACHE`, default `/root/openvio/data`, about 1-2 GB per
+sequence) and reused by the other front ends; a run with `--max-frames`
+extracts only that many frames. `--refresh-data` extracts again. A conversion
+made earlier under `/workspace/prateeth/benchmark-vio-data` is used when it is
+complete. The cache is lost with `/root` on a pod restart and is then made
+again; `DATA_CACHE=/workspace/...` keeps it, at the write speed of the
+network volume.
 
-- **TUM-VI.** The bags are read with the `rosbags` package, no ROS. Topics are
-  found by message type: the two image topics become cam0 and cam1 (16-bit
-  images are stored as 8-bit, the high byte), the IMU topic `imu0`, the pose
-  topic `gt/pose_gt.txt`. The calibrated TUM-VI bags have the motion capture
+- **TUM-VI.** The bags are read with the `rosbags` package, no ROS:
+  `/cam0/image_raw` and `/cam1/image_raw` become cam0 and cam1 (16-bit images
+  are stored as 8-bit, the high byte; PNG files are written by eight threads),
+  `/imu0` becomes `imu0`, `/vrpn_client/raw_transform` becomes
+  `gt/pose_gt.txt`. The calibrated TUM-VI bags have the motion capture
   in the IMU frame on the IMU clock. If yours are the raw bags, the
   conversion says so (the times do not overlap) and there are no error
-  metrics; convert again with `TUMVI_MOCAP_OFFSET_NS=<offset from the TUM-VI
-  page>` or use the calibrated bags.
-- **EuRoC.** The archives hold one zip per sequence; they are unpacked, bags
-  are skipped. `euroc_calib` runs every calibration sequence that has
-  `imu0/data.csv`. They have no ground truth, so those runs give trajectory,
+  metrics; run again with `TUMVI_MOCAP_OFFSET_NS=<offset from the TUM-VI
+  page>` and `--refresh-data`, or use the calibrated bags.
+- **EuRoC.** The archives hold one zip per sequence (5 in `machine_hall.zip`,
+  3 in `calibration_datasets.zip`); of a sequence only cam0, cam1, imu0 and
+  the ground truth are unpacked. `euroc_calib` runs every calibration sequence
+  that has `imu0/data.csv` and skips the camera-only ones. They have no ground truth, so those runs give trajectory,
   map, latency and the IMU / online-calibration report, not errors.
 - **LaMAria.** Used in place, as before (`calibration.py`,
   `configs/lamaria.yaml`).
@@ -225,13 +232,14 @@ of the EuRoC calibration against the calibration data.
 
 ```
 run_openvio.py             one or more sequences: tracks -> vio -> evaluation and reports
-prepare_data.py            TUM-VI bags, EuRoC zips, Ego4D video -> ASL folders
+prepare_data.py            Ego4D video + IMU csv -> a clip folder (optional for TUM-VI / EuRoC: fills the cache)
 kosha_openvio/
   frontend.py klt.py stereo.py preprocess.py       b, d (from Basalt-VIO-Kosha; MAGSAC++ switch added)
   frontend_loftr.py semidense.py oanet.py          c, e (from Basalt-VIO-Kosha; verifier "none" added)
   eloftr.py                                        Efficient LoFTR through the authors' repository
   frontend_raft.py                                 f
   cameras.py calibration.py datasets.py            rig of an OpenVIO config, LaMAria calibration, datasets
+  prepare.py                                       a sequence from its bag / zip, on demand
   dataset.py evaluation.py plotting.py             reader, metrics, plot (from Basalt-VIO-Kosha)
   reports.py tracks_io.py                          IMU report, latency and utilization; track files
 configs/lamaria.yaml  configs/ego4d_template.yaml

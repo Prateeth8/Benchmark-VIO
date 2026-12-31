@@ -21,7 +21,6 @@ bash /root/openvio/Benchmark-VIO/openvio/kosha/scripts/setup_pod.sh   # packages
 
 source /root/openvio/venv/bin/activate
 cd /root/openvio/Benchmark-VIO/openvio/kosha
-python prepare_data.py all                  # TUM-VI bags, EuRoC zips -> ASL folders
 bash scripts/run_benchmark.sh smoke         # 400 frames of LaMAria R_01_easy, every front end
-bash scripts/run_benchmark.sh all           # every front end on every dataset
+bash scripts/run_benchmark.sh all           # every front end on every dataset (bags / zips are read directly)
 ```

@@ -17,7 +17,9 @@ Front ends (--frontend):
 
 Datasets (--dataset, see kosha_openvio/datasets.py and prepare_data.py):
     lamaria (R_01_easy, R_03_easy), tumvi (corridor1-6), euroc (MH_01-05),
-    euroc_calib (the EuRoC calibration sequences with IMU), ego4d (prepared clips)
+    euroc_calib (the EuRoC calibration sequences with IMU), ego4d (prepared clips).
+    TUM-VI and EuRoC sequences are read from the bag / zip when a run needs them
+    (images are cached on the local disk, $DATA_CACHE); nothing has to be prepared.
 
 Explicit paths instead of a dataset:
     python run_openvio.py --dataset-path <dir with cam0,cam1,imu0> \
@@ -105,6 +107,9 @@ def parse_args() -> argparse.Namespace:
                    help="explicit sequence: complete OpenVIO configuration (camera, imu, rig, method)")
     p.add_argument("--output", default=None, help="exact output folder (one sequence)")
     p.add_argument("--max-frames", type=int, default=0, help="0 = all frames")
+    p.add_argument("--refresh-data", action="store_true",
+                   help="tumvi, euroc: extract the sequence from its bag / zip again (default: reuse the cache "
+                        "in $DATA_CACHE when it holds enough frames)")
 
     g = p.add_argument_group("ground truth / evaluation (as in Basalt-VIO-Kosha)")
     g.add_argument("--gt", default=None, help="ground-truth trajectory (default: the one of the dataset)")
@@ -186,7 +191,7 @@ def parse_args() -> argparse.Namespace:
     else:
         args.tags = args.tags or datasets.sequences(args.dataset)
         if not args.tags:
-            p.error(f"no prepared sequences of {args.dataset}; run: python prepare_data.py {args.dataset}")
+            p.error(f"no sequences of {args.dataset} were found (see kosha_openvio/datasets.py for the paths)")
     if (args.output or args.gt or args.tracks_from) and len(args.tags) > 1:
         p.error("--gt/--output/--tracks-from apply to a single sequence")
     if args.tracks_from and args.frontend == "klt":
@@ -210,7 +215,7 @@ def resolve_paths(args: argparse.Namespace, tag) -> argparse.Namespace:
             Path(args.calib) if args.calib else None, gt, args.gt_format or "auto")
         args.output = args.output or "results"
     else:
-        spec = datasets.resolve(args.dataset, tag)
+        spec = datasets.resolve(args.dataset, tag, args.max_frames, args.refresh_data)
         if args.gt:
             spec.gt = Path(args.gt)
         if args.gt_format:
@@ -899,6 +904,8 @@ def run_sequence(args: argparse.Namespace) -> bool:
 
 
 def main() -> None:
+    from kosha_openvio.datasets import SkipSequence
+
     args = parse_args()
     failed = []
     tags = [None] if args.explicit else args.tags
@@ -908,6 +915,8 @@ def main() -> None:
         try:
             if not run_sequence(resolve_paths(args, tag)):
                 failed.append(tag or "sequence")
+        except SkipSequence as skip:
+            print(f"SKIPPED: {skip}")
         except Exception:
             if len(tags) <= 1:
                 raise

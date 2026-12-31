@@ -111,7 +111,6 @@ cat <<EOF
 Setup finished$WEIGHTS_NOTE. Next:
   source $VENV/bin/activate
   cd $KOSHA
-  python prepare_data.py all                 # TUM-VI bags and EuRoC zips -> ASL folders (once)
   bash scripts/run_benchmark.sh smoke        # 400 frames of LaMAria R_01_easy with every front end
-  bash scripts/run_benchmark.sh all          # every front end on every dataset
+  bash scripts/run_benchmark.sh all          # every front end on every dataset (bags / zips are read directly)
 EOF
