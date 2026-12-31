@@ -9,7 +9,9 @@
 # Monocular; method settings of OpenVIO's config/tum_vi.yaml (hand-held).
 
 camera:
-  model: PINHOLE_RADTAN         # or FISHEYE_EQUIDISTANT (fx fy cx cy k1 k2 k3 k4) for a wide-angle action camera
+  # PINHOLE_RADTAN, or FISHEYE_EQUIDISTANT (fx fy cx cy k1 k2 k3 k4) for a wide-angle action camera; no comment
+  # after the name on the next line (vio would not recognize the model)
+  model: PINHOLE_RADTAN
   width: 960                    # FILL IN: size of the frames written by prepare_data.py ego4d (after --scale)
   height: 540
   params: [480.0, 480.0, 480.0, 270.0, 0.0, 0.0, 0.0, 0.0]   # FILL IN: fx fy cx cy k1 k2 p1 p2 for that size
