@@ -11,7 +11,9 @@
 #   RAFT            https://github.com/princeton-vl/RAFT       front end f)
 #   kalibr          https://github.com/ethz-asl/kalibr         camera-IMU calibration (needs ROS, see README)
 # Weights:
-#   Efficient LoFTR  eloftr_outdoor.ckpt from the authors' Google Drive folder -> third_party/EfficientLoFTR/weights/
+#   Efficient LoFTR  zju-community/efficientloftr from the Hugging Face hub (into its cache), the default backend;
+#                    eloftr_outdoor.ckpt from the authors' Google Drive folder -> third_party/EfficientLoFTR/weights/
+#                    for the optional backend --eloftr-backend repo
 #   OANet            model_v2.tar.gz from the authors' Google Drive            -> weights/oanet/
 #   RAFT             models.zip of download_models.sh                          -> third_party/RAFT/models/
 # DISK and LightGlue weights are downloaded by kornia on first use (setup_pod.sh does that).
@@ -125,7 +127,9 @@ def oanet():
     from kosha_openvio.oanet import default_weights_path, load_oanet
     return f"{count(load_oanet()):.2f} M parameters from {default_weights_path()}"
 
-def eloftr():
+def eloftr(backend):
+    import os
+    os.environ["ELOFTR_BACKEND"] = backend
     from kosha_openvio.eloftr import SemiDenseMatcher
     matcher = SemiDenseMatcher(device="cpu")
     # one forward pass on a small textured image pair: an import can succeed and the first call still fail
@@ -144,10 +148,14 @@ def raft():
 
 print(f"    torch {torch.__version__}")
 check("OANet", oanet)
-check("Efficient LoFTR", eloftr)
+check("Efficient LoFTR (Hugging Face port, the default)", lambda: eloftr("hf"))
 check("RAFT", raft)
+needed = list(failed)
+check("Efficient LoFTR (authors' repository, optional: --eloftr-backend repo)", lambda: eloftr("repo"))
+if needed:
+    sys.exit("could not load: " + ", ".join(needed))
 if failed:
-    sys.exit("could not load: " + ", ".join(failed))
+    print("    note: the optional repository backend does not load; the default backend is used")
 PYEOF
 ) || { echo "get_weights.sh: a network could not be loaded (see above); the other front ends still run" >&2; exit 1; }
 echo "weights OK"

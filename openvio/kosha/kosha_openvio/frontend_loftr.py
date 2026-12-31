@@ -1,9 +1,9 @@
 """Detector-free front end: Efficient LoFTR matches, tracks refined with
 optical flow, outliers removed with OANet. This is kosha_vio/frontend_loftr.py
-of Basalt-VIO-Kosha (version 4) with two changes: the matcher is the authors'
-repository (eloftr.py) instead of the Hugging Face port, and
-``SemiDenseConfig.verifier`` may be "none" (variant "Efficient LoFTR": no
-outlier rejection). It produces what the back end
+of Basalt-VIO-Kosha (version 4) with one change: ``SemiDenseConfig.verifier``
+may be "none" (variant "Efficient LoFTR": no outlier rejection). The matcher
+is the Hugging Face port as there, or optionally the authors' repository
+(eloftr.py). It produces what the back end
 consumes, like frontend.py: for every camera a map
 ``track id -> pixel position``.
 
@@ -56,7 +56,7 @@ from .stereo import StereoConfig, StereoDepth
 @dataclass
 class SemiDenseConfig:
     # Efficient LoFTR
-    amp: bool = False  # the repository's mixed-precision mode ("mp") on CUDA
+    amp: bool = True  # mixed precision on CUDA (Hugging Face backend)
     positions: str = "auto"  # coarse / fine / auto (measured at start-up)
 
     # Track management

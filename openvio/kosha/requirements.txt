@@ -18,7 +18,10 @@ psutil>=5.9                     # CPU utilization for the latency table
 rosbags                          # TUM-VI: reading the ROS bags without ROS (prepare_data.py)
 gdown>=5.1                      # Efficient LoFTR and OANet weights from Google Drive (scripts/get_weights.sh)
 
-# imported by the Efficient LoFTR repository (third_party/EfficientLoFTR/src); its own requirements.txt pins
+transformers>=4.54,<5           # Efficient LoFTR (zju-community/efficientloftr), as in Basalt-VIO-Kosha; its
+                                # match positions are measured at start-up
+
+# optional backend --eloftr-backend repo: imported by the Efficient LoFTR repository (third_party/EfficientLoFTR/src); its own requirements.txt pins
 # versions from 2021 that do not install with a current torch, so only what the model code imports is listed
 einops>=0.6
 yacs>=0.1.8

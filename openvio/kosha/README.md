@@ -13,9 +13,9 @@ real test and reports per front end what fails.
 |---|---|---|---|
 | a | `klt` | OpenVIO's own optical-flow tracker (original baseline) | - |
 | b | `disk` | DISK keypoints + LightGlue matching, no outlier rejection | kornia |
-| c | `eloftr` | Efficient LoFTR matches, no outlier rejection | [zju3dv/EfficientLoFTR](https://github.com/zju3dv/EfficientLoFTR) |
+| c | `eloftr` | Efficient LoFTR matches, no outlier rejection | Hugging Face `zju-community/efficientloftr`, as in Basalt-VIO-Kosha (optional: [zju3dv/EfficientLoFTR](https://github.com/zju3dv/EfficientLoFTR)) |
 | d | `disk_magsac` | DISK + LightGlue + MAGSAC++ | kornia, OpenCV |
-| e | `eloftr_oanet` | Efficient LoFTR + OANet | EfficientLoFTR, [zjhthu/OANet](https://github.com/zjhthu/OANet) |
+| e | `eloftr_oanet` | Efficient LoFTR + OANet | as c, [zjhthu/OANet](https://github.com/zjhthu/OANet) |
 | f | `disk_raft` | DISK keypoints tracked by RAFT optical flow | kornia, [princeton-vl/RAFT](https://github.com/princeton-vl/RAFT) |
 
 | `--dataset` | Sequences | Source on the pod | Calibration | Ground truth |
@@ -135,8 +135,12 @@ equidistant fisheye), so the front end and the estimator use one calibration.
   refined by optical flow. e lets OANet propose the inliers, fits the
   essential matrix to them and decides with a threshold in pixels (MAGSAC++
   on frames where OANet keeps under half); c keeps everything. Efficient
-  LoFTR is loaded from the authors' repository as its README shows
-  (`eloftr.py`), not from the Hugging Face port Basalt-VIO-Kosha uses.
+  LoFTR is used as in Basalt-VIO-Kosha: the Hugging Face port
+  (`eloftr_hf.py`, its `eloftr.py` unchanged), whose match positions are
+  measured at start-up on a shifted copy of the first frame. `--eloftr-backend
+  repo` loads the authors' repository and checkpoint instead
+  (`eloftr_repo.py`); that path needed shims for current kornia and for the
+  PyTorch Lightning checkpoint and has not run yet.
   `oanet.py` is `core/oan.py` of the OANet repository with two changes it
   needs on current PyTorch (`torch.linalg.eigh` for the removed
   `torch.symeig`, no hard-coded `.cuda()`); it loads the authors' checkpoint.
@@ -225,8 +229,7 @@ of the EuRoC calibration against the calibration data.
   EuRoC, which does not search a landmark again after the front end ends its
   track, and 43 for TUM-VI and LaMAria, which does.
 - `configs/lamaria.yaml` (TUM-VI values rescaled) was not tuned on LaMAria.
-- RAFT runs 12 iterations (`--raft-iters`); Efficient LoFTR runs in full
-  precision.
+- RAFT runs 12 iterations (`--raft-iters`).
 
 ## Layout
 
@@ -236,7 +239,7 @@ prepare_data.py            Ego4D video + IMU csv -> a clip folder (optional for 
 kosha_openvio/
   frontend.py klt.py stereo.py preprocess.py       b, d (from Basalt-VIO-Kosha; MAGSAC++ switch added)
   frontend_loftr.py semidense.py oanet.py          c, e (from Basalt-VIO-Kosha; verifier "none" added)
-  eloftr.py                                        Efficient LoFTR through the authors' repository
+  eloftr.py eloftr_hf.py eloftr_repo.py            Efficient LoFTR: Hugging Face port (default), authors' repository
   frontend_raft.py                                 f
   cameras.py calibration.py datasets.py            rig of an OpenVIO config, LaMAria calibration, datasets
   prepare.py                                       a sequence from its bag / zip, on demand

@@ -10,7 +10,7 @@ compare the trajectory with the ground truth.
 Front ends (--frontend):
     klt           a) OpenVIO's own optical-flow tracker (the original baseline, no GPU)
     disk          b) DISK + LightGlue (kornia), no outlier rejection
-    eloftr        c) Efficient LoFTR (authors' repository), no outlier rejection
+    eloftr        c) Efficient LoFTR (Hugging Face port, as in Basalt-VIO-Kosha), no outlier rejection
     disk_magsac   d) DISK + LightGlue + MAGSAC++
     eloftr_oanet  e) Efficient LoFTR + OANet
     disk_raft     f) DISK keypoints tracked by RAFT optical flow (authors' repository)
@@ -139,6 +139,9 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--magsac-px", type=float, default=1.5,
                    help="inlier threshold of MAGSAC++ (disk_magsac) and of the OANet front end [px]")
     g.add_argument("--raft-iters", type=int, default=12, help="disk_raft: RAFT refinement iterations")
+    g.add_argument("--eloftr-backend", choices=["hf", "repo"], default=os.environ.get("ELOFTR_BACKEND", "hf"),
+                   help="eloftr*: Efficient LoFTR from Hugging Face transformers, as in Basalt-VIO-Kosha "
+                        "(default), or from the authors' repository in third_party/")
     g.add_argument("--no-klt", action="store_true",
                    help="disk*, eloftr*: do not continue unmatched tracks with optical flow")
     g.add_argument("--klt-max-age", type=int, default=10,
@@ -178,6 +181,7 @@ def parse_args() -> argparse.Namespace:
                         "--vio-set estimator.max_landmarks=100 (may be repeated)")
     args = p.parse_args()
 
+    os.environ["ELOFTR_BACKEND"] = args.eloftr_backend
     args.run_name = args.run_name or datetime.now().strftime("%Y%m%d_%H%M%S")
     args.command = " ".join(shlex.quote(a) for a in sys.argv)
     args.explicit = bool(args.dataset_path)
