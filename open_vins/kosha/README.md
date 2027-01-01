@@ -120,6 +120,14 @@ to `<sequence>/disk_magsac/`.
 `FRONTEND=disk_ransac` (custom3) is that check with plain RANSAC (OpenCV `cv2.RANSAC`) in place of MAGSAC++: the same
 essential-matrix model, threshold, confidence and iteration limit. Results go to `<sequence>/disk_ransac/`.
 
+`FRONTEND=eloftr` replaces DISK + LightGlue by Efficient LoFTR from Hugging Face transformers
+(`zju-community/efficientloftr`; `kosha_openvins/eloftr_hf.py`, `frontend_loftr.py`, as in Basalt-VIO-Kosha). It is
+detector-free: the matches between the previous and the current image move every track (median displacement of the
+matches around it), optical flow started from that position gives the sub-pixel position, tracks without matches
+around them are followed by plain optical flow for up to 10 frames, and new tracks start on the strongest corner of
+every empty 40 px cell. No outlier rejection. At start-up the matcher is checked on a shifted copy of the first
+image (`matcher: ...` in the log). Results go to `<sequence>/eloftr/`.
+
 ```bash```
 
 The tracker is the only part that changes. The front end of Basalt-VIO-Kosha (`kosha_openvins/frontend.py`: DISK

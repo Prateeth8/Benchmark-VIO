@@ -1,4 +1,6 @@
-"""DISK + LightGlue tracks for OpenVINS (--frontend disk).
+"""DISK + LightGlue tracks for OpenVINS (--frontend disk), and Efficient LoFTR tracks (--frontend eloftr:
+eloftr_hf.py, frontend_loftr.py; for its per-frame numbers "detected" is the number of matches of the image pair
+and "matched" the tracks with matches around them).
 
 The front end of Basalt-VIO-Kosha (frontend.py: DISK keypoints and LightGlue
 matching from kornia, new tracks on a grid, unmatched tracks followed by KLT
@@ -87,17 +89,35 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
                          lg_mixed_precision=not args.fp32_matcher)
     pre_cfg = PreprocessConfig(enable=not args.no_preprocess)
     stereo = stereo and cameras == 2
-    if stereo:
+    eloftr = getattr(args, "frontend", "disk") == "eloftr"
+    name = "Efficient LoFTR" if eloftr else "DISK + LightGlue"
+    if eloftr:
+        # Efficient LoFTR (Hugging Face transformers, zju-community/efficientloftr), detector-free: the matches of
+        # the previous and the current image carry the tracks, optical flow refines them (frontend_loftr.py)
+        from .eloftr_hf import SemiDenseMatcher
+        from .frontend_loftr import SemiDenseConfig, SemiDenseFrontend
+
+        cfg = SemiDenseConfig(grid_size=args.grid_size, verifier="none")
+        matcher = SemiDenseMatcher(args.device, amp=cfg.amp, positions=cfg.positions, border=4)  # one model
+        if stereo:
+            frontends = [SemiDenseFrontend(rig, cfg, args.device, StereoConfig(mode="sgbm"), matcher=matcher)]
+        else:
+            frontends = [SemiDenseFrontend(_single_camera(rig, cam), cfg, args.device, matcher=matcher)
+                         for cam in range(cameras)]
+    elif stereo:
         frontends = [LearnedFrontend(rig, cfg, args.device, StereoConfig(mode="lightglue"))]
     else:
         frontends = [LearnedFrontend(_single_camera(rig, cam), cfg, args.device) for cam in range(cameras)]
     preprocessor = ImagePreprocessor(pre_cfg)
     device = frontends[0].device
-    description = ("DISK + LightGlue" + ((" + RANSAC" if cfg.outlier_method == "ransac" else " + MAGSAC++") if cfg.magsac
+    description = ("Efficient LoFTR (Hugging Face): matches of consecutive images carry the tracks, optical flow "
+                   "refines them, new tracks on corners of empty grid cells, no outlier rejection"
+                   + ("; cam0 tracked, cam1 positions from dense stereo (SGBM)" if stereo
+                      else f"; {cameras} camera(s), each tracked on its own")) if eloftr else ("DISK + LightGlue" + ((" + RANSAC" if cfg.outlier_method == "ransac" else " + MAGSAC++") if cfg.magsac
                       else " (no outlier rejection)")
                    + (f", unmatched tracks followed by optical flow for up to {cfg.klt_max_age} frames"
                       if cfg.klt_fallback else "") + (f"; cam0 tracked, its tracks matched into cam1 (LightGlue, epipolar check)" if stereo
-                      else f"; {cameras} camera(s), each tracked on its own"))
+                      else f"; {cameras} camera(s), each tracked on its own")))
     print(f"front end: {description}")
     print(f"device: {device}, frames: {num_frames}, preprocessing: "
           + ("CLAHE -> bilateral -> unsharp mask" if pre_cfg.enable else "off"))
@@ -185,12 +205,13 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
 
     n = max(num_frames, 1)
     summary = {
-        "frontend": "DISK + LightGlue",
+        "frontend": name,
         "description": description,
         "utilization": monitor.summary(),
         "frames": num_frames,
         "cameras": cameras,
-        "stereo": "LightGlue matches of the cam0 tracks in cam1" if stereo else "off (every camera on its own)",
+        "stereo": (("dense stereo (SGBM) for the cam0 tracks" if eloftr else "LightGlue matches of the cam0 tracks in cam1")
+                   if stereo else "off (every camera on its own)"),
         "stereo_per_frame": num_stereo / n if stereo else None,
         "records": records,
         "device": str(device),

@@ -9,6 +9,7 @@ compare the trajectory with the ground truth.
     python run_openvins.py R_01_easy --frontend disk     DISK + LightGlue tracks in place of OpenVINS's KLT tracker
     python run_openvins.py R_01_easy --frontend disk_magsac      the same with MAGSAC++ outlier rejection (custom2)
     python run_openvins.py R_01_easy --frontend disk_ransac      the same with RANSAC in place of MAGSAC++ (custom3)
+    python run_openvins.py R_01_easy --frontend eloftr           Efficient LoFTR (Hugging Face) tracks, no outlier rejection
     python run_openvins.py --dataset euroc --frontend disk       the same on EuRoC (stereo, as its configuration)
     python run_openvins.py --dataset euroc               EuRoC machine hall, MH_01 ... MH_05
     python run_openvins.py --dataset euroc MH_01_easy    one of them
@@ -76,7 +77,8 @@ DEFAULT_OUTPUT_ROOT = "/workspace/prateeth/benchmark-vio-out/openvins"
 LAMARIA_SEQUENCES = ["R_01_easy", "R_03_easy"]
 # --frontend -> name of the result folder. disk = custom1 (DISK + LightGlue), disk_magsac = custom2 (+ MAGSAC++),
 # disk_ransac = custom3 (+ RANSAC)
-VARIANTS = {"klt": "baseline", "disk": "disk", "disk_magsac": "disk_magsac", "disk_ransac": "disk_ransac"}
+VARIANTS = {"klt": "baseline", "disk": "disk", "disk_magsac": "disk_magsac", "disk_ransac": "disk_ransac",
+            "eloftr": "eloftr"}  # eloftr = Efficient LoFTR (Hugging Face) in place of DISK + LightGlue
 
 
 def parse_args() -> argparse.Namespace:
@@ -101,7 +103,7 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--relative-interval-s", type=float, default=1.0)
 
     g = p.add_argument_group("front end")
-    g.add_argument("--frontend", choices=["klt", "disk", "disk_magsac", "disk_ransac"], default="klt",
+    g.add_argument("--frontend", choices=["klt", "disk", "disk_magsac", "disk_ransac", "eloftr"], default="klt",
                    help="klt: OpenVINS's own KLT tracker (the baseline); disk: DISK + LightGlue tracks, unmatched tracks "
                         "followed by KLT optical flow (the front end of Basalt-VIO-Kosha without MAGSAC++), in place of it")
     g.add_argument("--device", default=None, help="disk: cuda / cuda:0 / cpu (default: cuda when available)")
@@ -337,7 +339,8 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
     out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / variant
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"dataset {args.dataset}, sequence {tag}, OpenVINS "
-          + ("(unmodified, its own KLT tracker)" if args.frontend == "klt" else "with DISK + LightGlue tracks"
+          + ("(unmodified, its own KLT tracker)" if args.frontend == "klt" else "with Efficient LoFTR tracks" if args.frontend == "eloftr"
+             else "with DISK + LightGlue tracks"
              + (" + RANSAC" if args.ransac else " + MAGSAC++" if args.magsac else "")))
     print(f"output folder: {out_dir}")
     info = {"dataset": args.dataset, "sequence": tag, "frontend_key": variant,
