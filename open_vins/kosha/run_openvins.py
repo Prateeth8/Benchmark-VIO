@@ -7,6 +7,7 @@ compare the trajectory with the ground truth.
     python run_openvins.py R_01_easy --max-frames 400    the first 400 frames
     python run_openvins.py R_01_easy --cameras 1         monocular
     python run_openvins.py R_01_easy --frontend disk     DISK + LightGlue tracks in place of OpenVINS's KLT tracker
+    python run_openvins.py R_01_easy --frontend disk_magsac      the same with MAGSAC++ outlier rejection (custom2)
     python run_openvins.py --dataset euroc --frontend disk       the same on EuRoC (stereo, as its configuration)
     python run_openvins.py --dataset euroc               EuRoC machine hall, MH_01 ... MH_05
     python run_openvins.py --dataset euroc MH_01_easy    one of them
@@ -72,7 +73,8 @@ OPENVINS = HERE.parent
 DEFAULT_LAMARIA_ROOT = "/workspace/prateeth/lamaria/data/training"
 DEFAULT_OUTPUT_ROOT = "/workspace/prateeth/benchmark-vio-out/openvins"
 LAMARIA_SEQUENCES = ["R_01_easy", "R_03_easy"]
-VARIANTS = {"klt": "baseline", "disk": "disk"}  # --frontend -> name of the result folder
+# --frontend -> name of the result folder. disk = custom1 (DISK + LightGlue), disk_magsac = custom2 (+ MAGSAC++)
+VARIANTS = {"klt": "baseline", "disk": "disk", "disk_magsac": "disk_magsac"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -97,7 +99,7 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--relative-interval-s", type=float, default=1.0)
 
     g = p.add_argument_group("front end")
-    g.add_argument("--frontend", choices=["klt", "disk"], default="klt",
+    g.add_argument("--frontend", choices=["klt", "disk", "disk_magsac"], default="klt",
                    help="klt: OpenVINS's own KLT tracker (the baseline); disk: DISK + LightGlue tracks, unmatched tracks "
                         "followed by KLT optical flow (the front end of Basalt-VIO-Kosha without MAGSAC++), in place of it")
     g.add_argument("--device", default=None, help="disk: cuda / cuda:0 / cpu (default: cuda when available)")
@@ -134,6 +136,8 @@ def parse_args() -> argparse.Namespace:
                           "kosha": kosha.default_tags()}[args.dataset])
         if not args.tags:
             p.error(f"no TUM-VI bag (dataset-<sequence>_512_16.bag) in {tumvi.bag_path('x').parent}")
+    if args.frontend == "disk_magsac":
+        args.magsac = True  # custom2: the matches and flow tracks of every frame are checked with MAGSAC++
     if args.imu_noise is None:
         args.imu_noise = "datasheet" if args.dataset == "kosha" else "openvins"
     if args.list:
@@ -330,7 +334,8 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
     out_dir = Path(args.output_root) / args.run_name / args.dataset / tag / variant
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"dataset {args.dataset}, sequence {tag}, OpenVINS "
-          + ("(unmodified, its own KLT tracker)" if args.frontend == "klt" else "with DISK + LightGlue tracks"))
+          + ("(unmodified, its own KLT tracker)" if args.frontend == "klt" else "with DISK + LightGlue tracks"
+             + (" + MAGSAC++" if args.magsac else "")))
     print(f"output folder: {out_dir}")
     info = {"dataset": args.dataset, "sequence": tag, "frontend_key": variant,
             "options": {k: v for k, v in sorted(vars(args).items())}, "machine": reports.machine()}
@@ -398,7 +403,7 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
 
     # --- estimator ----------------------------------------------------------------
     front, tracks_dir = {}, None
-    if args.frontend == "disk":
+    if args.frontend != "klt":
         from kosha_openvins.disk_tracks import run_frontend
         front_rig, stereo = rig, args.dataset == "kosha"  # kosha: a rectified stereo pair (use_stereo: true)
         if rig is None:

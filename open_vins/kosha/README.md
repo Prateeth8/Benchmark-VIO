@@ -109,7 +109,15 @@ for TUM-VI). The lever arm between marker and IMU is not removed.
 ```bash
 FRONTEND=disk bash scripts/run_benchmark.sh smoke                        # 400 frames of R_01_easy
 FRONTEND=disk RUN_NAME=disk1 bash scripts/run_benchmark.sh lamaria       # R_01_easy and R_03_easy
+FRONTEND=disk_magsac RUN_NAME=custom2 bash scripts/run_benchmark.sh lamaria   # + MAGSAC++ (custom2)
 ```
+
+`FRONTEND=disk_magsac` (custom2) is the same front end with the MAGSAC++ check of Basalt-VIO-Kosha switched on: in
+every frame an essential matrix is fitted to the LightGlue matches and the optical-flow tracks of that camera
+together (OpenCV `USAC_MAGSAC`, 1.5 px, relaxed on sudden motion) and the tracks that do not fit it end. Results go
+to `<sequence>/disk_magsac/`.
+
+```bash```
 
 The tracker is the only part that changes. The front end of Basalt-VIO-Kosha (`kosha_openvins/frontend.py`: DISK
 keypoints and LightGlue matching from kornia, new tracks on a 40 px grid, tracks LightGlue does not match

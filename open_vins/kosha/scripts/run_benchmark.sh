@@ -11,6 +11,7 @@
 #   EXTRA="--cameras 1" bash scripts/run_benchmark.sh lamaria       options of run_openvins.py
 #   RUN_NAME=baseline1 bash scripts/run_benchmark.sh lamaria        name of the result folder
 #   FRONTEND=disk bash scripts/run_benchmark.sh smoke|lamaria|euroc|tumvi   DISK + LightGlue tracks in place of KLT (GPU)
+#   FRONTEND=disk_magsac bash scripts/run_benchmark.sh lamaria      the same with MAGSAC++ outlier rejection (custom2)
 #   JOBS=4 FRONTEND=disk bash scripts/run_benchmark.sh tumvi        4 sequences at a time (one log per sequence;
 #                                                                   the latency / utilization numbers are then shared)
 #
@@ -158,5 +159,5 @@ case "$STAGE" in
     echo
     "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
     [ "$status" -eq 0 ] || fail "a sequence did not finish (logs: $OUTPUT_ROOT/$NAME/logs/)" ;;
-  *) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
