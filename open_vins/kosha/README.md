@@ -114,7 +114,8 @@ FRONTEND=disk RUN_NAME=disk1 bash scripts/run_benchmark.sh lamaria       # R_01_
 The tracker is the only part that changes. The front end of Basalt-VIO-Kosha (`kosha_openvins/frontend.py`: DISK
 keypoints and LightGlue matching from kornia, new tracks on a 40 px grid, tracks LightGlue does not match
 followed by KLT optical flow; its MAGSAC++ outlier rejection is off, `EXTRA="--magsac"` switches it on) first finds the tracks of every image on the GPU and writes them to
-`tracks/<image>.bin`. `kosha_serial_msckf` then gives those points to OpenVINS as the feature observations of each
+`tracks/<image>.bin` (on the pod's local disk, `$TRACKS_SCRATCH`, default `/root/openvins/scratch`: one file per
+image is slow on the network volume of the results). `kosha_serial_msckf` then gives those points to OpenVINS as the feature observations of each
 image: a small tracker class in the runner (`TrackExternal`) takes the place of `VioManager`'s KLT tracker and writes
 into the same feature database, so the initializer, the MSCKF and SLAM updates and the configuration are the ones
 of the baseline. No OpenVINS source file is changed. As in the baseline, each camera is tracked on its own.
@@ -162,5 +163,5 @@ The metrics and the trajectory plot compare with `/vio/pose` of `vio/0000.mcap`,
 runs are apart, not which one is right. Besides the usual files, `performance.csv` has frames per second, CPU cores
 in use and GPU utilization of the front end and of OpenVINS.
 
-Results go to `<run-name>/<dataset>/<sequence>/disk/`, with the same files plus `tracks/`, `tracks.json` and
+Results go to `<run-name>/<dataset>/<sequence>/disk/`, with the same files plus `tracks.json` and
 `frame_stats.csv`; `latency.csv` has the front-end stages (with GPU utilization) and OpenVINS's stages.

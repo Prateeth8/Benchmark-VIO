@@ -397,11 +397,13 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
             from kosha_openvins.cameras import rig_from_kalibr
             front_rig = rig_from_kalibr(str(config.parent / "kalibr_imucam_chain.yaml"), cameras)
             stereo = re.search(r"^use_stereo:\s*true", config.read_text(), re.M) is not None
+        # the track files go to the pod's local disk (the results folder is a slow network volume)
+        tracks_dir = (Path(os.environ.get("TRACKS_SCRATCH", "/root/openvins/scratch")) / args.run_name
+                      / args.dataset / tag / variant / "tracks")
         front = run_frontend(args, dataset, front_rig, cameras, num_frames, out_dir, info["machine"]["cpu_count"],
-                             stereo)
+                             stereo, tracks_dir)
         info["frontend"] = front
         save_info()
-        tracks_dir = out_dir / "tracks"
     est = run_estimator(args, config, frames_csv, imu_csv, out_dir, tracks_dir)
     info["openvio"] = est  # the key summarize.py of openvio/kosha reads
     save_info()

@@ -64,7 +64,7 @@ def _single_camera(rig, cam: int):
 
 
 def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Path, cpu_count,
-                 stereo: bool = False) -> dict:
+                 stereo: bool = False, tracks_dir: Path = None) -> dict:
     """DISK + LightGlue over the first `num_frames` frames of `cameras` cameras. Returns the summary
     (also written to tracks.json). stereo: cam0 tracks matched into cam1 (else every camera on its own)."""
     import cv2
@@ -102,7 +102,10 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
     if device.type != "cuda":
         print("WARNING: the front end runs on the CPU; this is slow")
 
-    tracks_dir = out_dir / "tracks"
+    # one small file per image: on the pod's local disk (tracks_dir), not on the network volume of the results,
+    # where creating a file takes longer than the front end needs for the image and gets slower as the folder fills
+    tracks_dir = Path(tracks_dir) if tracks_dir is not None else out_dir / "tracks"
+    print(f"track files: {tracks_dir}")
     if tracks_dir.exists():
         shutil.rmtree(tracks_dir)
     tracks_dir.mkdir(parents=True)
@@ -115,14 +118,14 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
         return total
 
     imu_t = dataset.imu_t_ns
-    totals = {"image_load": 0.0, "preprocess": 0.0}
+    totals = {"image_load": 0.0, "preprocess": 0.0, "write": 0.0}
     sums = np.zeros(6)  # detected, matched, tracked, optical flow, new, tracks  (all cameras)
     num_stereo = 0
     ages, records, num_sudden, prev_t = [], 0, 0, None
     started = last_print = time.perf_counter()
     loader = dataset.iter_images(range(num_frames), workers=args.io_workers)
     monitor = ResourceMonitor()
-    with monitor, open(out_dir / "frame_stats.csv", "w", buffering=1) as stats:
+    with monitor, open(out_dir / "frame_stats.csv", "w") as stats:
         stats.write("frame,t_ns," + ",".join(f"cam{c}_{k}" for c in range(len(frontends))
                                              for k in ("detected", "tracked", "matched", "klt", "new", "tracks"))
                     + ",track_age,sudden_motion,total_ms\n")
@@ -157,7 +160,9 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
                 cells += [obs.num_detected, obs.num_tracked, obs.num_matched, obs.num_klt, obs.num_new, len(obs.ids[0])]
                 if np.isfinite(obs.track_age):
                     frame_ages.append(obs.track_age)
+            t0 = time.perf_counter()
             records += write_tracks(tracks_dir, Path(dataset._paths[i][0]).stem, ids, points)
+            totals["write"] += time.perf_counter() - t0
             num_sudden += int(pre.sudden_motion)
             age = float(np.mean(frame_ages)) if frame_ages else float("nan")
             if frame_ages:
@@ -168,6 +173,7 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
             if now - last_print > 10.0 or i + 1 == num_frames:
                 last_print = now
                 stage = {**totals, **timings()}
+                stage["other"] = max((now - started) - sum(stage.values()), 0.0)  # bookkeeping between the stages
                 print(f"front end: frame {i + 1} / {num_frames}, {(i + 1) / (now - started):.1f} frames/s, "
                       f"{sum(len(v) for v in ids)} tracks (ms per frame: "
                       + ", ".join(f"{k} {1000.0 * v / (i + 1):.0f}" for k, v in stage.items() if v > 0) + ")",
