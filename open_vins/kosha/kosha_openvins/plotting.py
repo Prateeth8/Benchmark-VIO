@@ -71,3 +71,37 @@ def plot_trajectories(
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path)
     plt.close(fig)
+
+
+def plot_xyz_time(path: str, est_t_ns: np.ndarray, est: np.ndarray, ref_t_ns=None, ref=None,
+                  title: str = "", ref_label: str = "ground truth") -> None:
+    """x, y and z against time, one panel each: the (aligned) estimate and, when given, the reference on top.
+    Time is in seconds from the first pose shown."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    text, muted, grid = "#191919", "#666666", "#e6e6e6"
+    t0 = int(est_t_ns[0]) if ref_t_ns is None or len(ref_t_ns) == 0 else min(int(est_t_ns[0]), int(ref_t_ns[0]))
+    te = (np.asarray(est_t_ns, dtype=np.int64) - t0) / 1e9
+    fig, axes = plt.subplots(3, 1, figsize=(13, 9), dpi=150, sharex=True, facecolor="white")
+    for k, (ax, name) in enumerate(zip(axes, "xyz")):
+        if ref is not None and len(ref) > 0:
+            tr = (np.asarray(ref_t_ns, dtype=np.int64) - t0) / 1e9
+            ax.plot(tr, ref[:, k], color=GT_HEX, lw=2, label=ref_label)
+        ax.plot(te, est[:, k], color=EST_HEX, lw=1.2, label="estimate (aligned)" if ref is not None else "estimate")
+        ax.set_ylabel(f"{name} [m]", color=muted)
+        ax.grid(True, color=grid, lw=0.8)
+        ax.tick_params(colors=muted)
+        for s in ax.spines.values():
+            s.set_color(grid)
+    axes[-1].set_xlabel("time [s]", color=muted)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", frameon=False, ncol=2, labelcolor=text, fontsize=11)
+    if title:
+        fig.suptitle(title, x=0.02, ha="left", color=text, fontsize=14)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path)
+    plt.close(fig)

@@ -12,7 +12,7 @@ A session folder $KOSHA_ROOT/<session>/ holds
 
 A sequence is one segment of the existing VIO, "seg0", "seg1", ...: the frames from KOSHA_LEAD_S seconds before
 the segment starts (the filter needs some frames to initialize) to its end. `ensure` writes it once to
-$DATA_CACHE/kosha/<session>/<segment>_w<width>/ in the layout run_openvins.py reads for LaMAria:
+$DATA_CACHE/kosha/<session>/<segment>_w<width>_v2/ in the layout run_openvins.py reads for LaMAria:
 
     cam0/, cam1/     grayscale PNG images scaled to KOSHA_WIDTH (default 720 x 450), data.csv
     imu0/data.csv    timestamp [ns], gyroscope [rad/s], accelerometer [m/s^2]
@@ -63,17 +63,22 @@ def width() -> int:
 
 
 def _segments(session: Path) -> list:
-    """[(vio segment id, start_ns, end_ns)] of the spans the existing VIO covered."""
-    out = []
-    covered = session / "spans" / "covered.json"
+    """[(vio segment id, start_ns, end_ns)] of the spans the existing VIO covered, in time order.
+
+    vio/0000_coverage.json is the VIO's own record: its segment_id is the segment_id of the poses in
+    vio/0000.mcap. (spans/covered.json has the same spans, but its vio_segment_index is not unique.)"""
+    out = {}
     coverage = session / "vio" / "0000_coverage.json"
-    if covered.is_file():
-        for s in json.loads(covered.read_text())["segments"]:
-            out.append((int(s.get("vio_segment_index", s["index"])), int(s["start_ns"]), int(s["end_ns"])))
-    elif coverage.is_file():
+    covered = session / "spans" / "covered.json"
+    if coverage.is_file():
         for s in json.loads(coverage.read_text())["segments"]:
-            out.append((int(s["segment_id"]), int(s["first_timestamp_ns"]), int(s["last_timestamp_ns"])))
-    return out
+            span = (int(s["first_timestamp_ns"]), int(s["last_timestamp_ns"]))
+            if span[1] > span[0]:
+                out.setdefault(int(s["segment_id"]), span)  # the first attempt that is listed for a segment
+    elif covered.is_file():
+        for s in json.loads(covered.read_text())["segments"]:
+            out[int(s["index"])] = (int(s["start_ns"]), int(s["end_ns"]))
+    return sorted((i, a, b) for i, (a, b) in out.items())
 
 
 def default_tags() -> list:
@@ -229,7 +234,7 @@ def ensure(tag: str, max_frames: int = 0) -> Path:
     out_w = width()
     scale = out_w / FULL_WIDTH
     cache = Path(os.environ.get("DATA_CACHE", "/root/openvins/data")) / "kosha" / session.name
-    out = cache / f"{tag}_w{out_w}"
+    out = cache / f"{tag}_w{out_w}_v2"  # v2: the span of a segment from vio/0000_coverage.json
     if _is_enough(out, max_frames):
         return out
     if shutil.which("ffmpeg") is None:
@@ -251,7 +256,8 @@ def ensure(tag: str, max_frames: int = 0) -> Path:
 
     calib = json.loads((session / "video" / "calib.json").read_text())
     out_h = int(round(int(calib["left"]["height"]) * scale))
-    print(f"kosha: session {session.name}, {tag}: frames {first} ... {first + count - 1} ({count / fps:.1f} s), "
+    print(f"kosha: session {session.name}, {tag}: existing VIO {start_ns / 1e9:.1f} ... {end_ns / 1e9:.1f} s, "
+          f"frames {first} ... {first + count - 1} ({count / fps:.1f} s), "
           f"images {out_w} x {out_h} -> {out}", flush=True)
     if out.exists():
         shutil.rmtree(out)

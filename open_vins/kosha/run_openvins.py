@@ -204,7 +204,7 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
     metrics.csv, trajectory_plot.png, trajectory_tum.txt."""
     from kosha_openvins.evaluation import (Trajectory, body_rotation_offset, evaluate, load_trajectory,
                                            write_metrics_csv)
-    from kosha_openvins.plotting import plot_trajectories
+    from kosha_openvins.plotting import plot_trajectories, plot_xyz_time
 
     est = load_trajectory(str(out_dir / "estimate.txt"), "tum")
     with open(out_dir / "trajectory_tum.txt", "w") as f:
@@ -222,8 +222,11 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
         print("no ground truth: no metrics.csv; trajectory_plot.png shows the estimate only")
         plot_trajectories(str(out_dir / "trajectory_plot.png"), est.pos, est.pos[:1],
                           title="Estimate (no ground truth for this sequence; world frame of the estimate)")
+        plot_xyz_time(str(out_dir / "trajectory_xyz_time.png"), est.t_ns, est.pos,
+                      title="Estimate against time (no ground truth for this sequence)")
         return out
     gt = load_trajectory(str(gt_path), args.gt_format)
+    ref_label = "existing VIO" if args.dataset == "kosha" else "ground truth"
     T_i_c0 = rig.T_i_c(0) if rig is not None else None
 
     def run_eval(sensor: str):
@@ -261,6 +264,8 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
             result = run_eval(gt_sensor)
     except ValueError as exc:  # too few poses, or no overlap in time with the GT
         print(f"no comparison with the ground truth: {exc}")
+        plot_xyz_time(str(out_dir / "trajectory_xyz_time.png"), est.t_ns, est.pos,
+                      title="Estimate against time (no comparison: " + str(exc)[:80] + ")")
         out["evaluation_error"] = str(exc)
         return out
     result.info["gt_sensor"] = gt_sensor
@@ -280,6 +285,10 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
                + f" ({args.align} aligned)  -  "
                f"ATE rmse {ate['rmse']:.3f} m, median {ate['median']:.3f} m"),
     )
+    plot_xyz_time(str(out_dir / "trajectory_xyz_time.png"), est.t_ns[e_sel], result.est_aligned[e_sel],
+                  gt.t_ns[g_sel], gt.pos[g_sel], ref_label=ref_label,
+                  title=f"Position against time: OpenVINS ({args.align} aligned) and the {ref_label}  -  "
+                        f"ATE rmse {ate['rmse']:.3f} m")
     out.update({"metrics": result.metrics, "gt_sensor": gt_sensor, "alignment": args.align,
                 "alignment_scale": result.scale, "evaluated_gt_poses": result.num_matched,
                 "gt_poses_in_span": in_span})
