@@ -27,6 +27,15 @@ LAMARIA_SETTINGS = {
 }
 
 
+# Kosha recordings: a rectified stereo pair at 30 Hz
+KOSHA_SETTINGS = {
+    "use_stereo": ("true", "the two videos are a rectified stereo pair: stereo tracks, as the template"),
+    "use_mask": ("false", "the masks of the TUM-VI fisheye images do not apply"),
+    "gravity_mag": ("9.81", "the template has the value of the TUM-VI site"),
+    "track_frequency": ("31.0", "every image of the 30 Hz video is used (the template has 21 for 20 Hz images)"),
+}
+
+
 def _number(value: float) -> str:
     text = repr(float(value))
     mantissa, sep, exponent = text.partition("e")
@@ -51,14 +60,18 @@ def _matrix(T: np.ndarray, indent: str = "    ") -> str:
 
 def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_cameras: int, imu_rate: float,
                           timing_path: Path, overrides: Dict[str, str], init: str = "openvins",
-                          template: Path = TEMPLATE) -> Path:
+                          template: Path = TEMPLATE, settings: Dict[str, tuple] = None,
+                          timeshift_cam_imu: float = 0.0) -> Path:
     """Write the three files into `folder`; returns the path of estimator_config.yaml.
 
     rig: calibration.PinholeRig (undistorted pinhole cameras, T_imu_cam).
-    overrides: estimator keys set after LAMARIA_SETTINGS (the user's --ov-set).
+    overrides: estimator keys set after `settings` (the user's --ov-set).
+    settings: LAMARIA_SETTINGS (default) or KOSHA_SETTINGS.
+    timeshift_cam_imu: start value of the camera-IMU time offset [s], t_imu = t_cam + offset.
     """
     folder.mkdir(parents=True, exist_ok=True)
-    values = {key: value for key, (value, _) in LAMARIA_SETTINGS.items()}
+    settings = LAMARIA_SETTINGS if settings is None else settings
+    values = {key: value for key, (value, _) in settings.items()}
     values["max_cameras"] = str(int(num_cameras))
     values["record_timing_information"] = "true"
     values["record_timing_filepath"] = f'"{timing_path}"'
@@ -73,8 +86,8 @@ def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_camera
         num_pts = values.get("num_pts") or re.search(r"^num_pts:[ \t]*(\d+)", template.read_text(), re.M).group(1)
         values["init_max_features"] = str(num_pts)
     text = set_keys(template.read_text(), values)
-    text += (f"\n# Written by kosha/run_openvins.py from {template}.\n# Changed for LaMAria:\n"
-             + "".join(f"#   {key}: {value}  ({reason})\n" for key, (value, reason) in LAMARIA_SETTINGS.items())
+    text += (f"\n# Written by kosha/run_openvins.py from {template}.\n# Changed for this data:\n"
+             + "".join(f"#   {key}: {value}  ({reason})\n" for key, (value, reason) in settings.items())
              + f"#   max_cameras, record_timing_*: this run; overrides: {overrides or 'none'}\n")
     (folder / "estimator_config.yaml").write_text(text)
 
@@ -104,7 +117,8 @@ def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_camera
             + "  distortion_model: radtan\n"
             + f"  intrinsics: [{_number(fx)}, {_number(fy)}, {_number(cx)}, {_number(cy)}]\n"
             + f"  resolution: [{int(w)}, {int(h)}]\n"
-            + f"  rostopic: /cam{cam}/image_raw\n")
+            + f"  rostopic: /cam{cam}/image_raw\n"
+            + f"  timeshift_cam_imu: {_number(timeshift_cam_imu)}\n")
     (folder / "kalibr_imucam_chain.yaml").write_text("".join(out))
     return folder / "estimator_config.yaml"
 

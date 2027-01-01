@@ -10,3 +10,4 @@ psutil>=5.9                     # CPU utilization for the latency table
 torch>=2.1                      # --frontend disk: DISK / LightGlue inference
 kornia>=0.7.3                   # --frontend disk: DISK detector, LightGlue matcher, image filters
 rosbags                         # reads the TUM-VI ROS bags without ROS
+mcap                            # --dataset kosha: the trajectory of the existing VIO (vio/0000.mcap)

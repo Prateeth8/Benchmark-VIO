@@ -40,7 +40,7 @@ echo "==> 1/3 system packages"
 export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update
 $SUDO apt-get install -y --no-install-recommends \
-  ca-certificates git build-essential cmake pkg-config \
+  ca-certificates git build-essential cmake pkg-config ffmpeg \
   python3 python3-venv python3-dev python3-pip \
   libeigen3-dev libopencv-dev libceres-dev \
   libboost-system-dev libboost-filesystem-dev libboost-thread-dev libboost-date-time-dev

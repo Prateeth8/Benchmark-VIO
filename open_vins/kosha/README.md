@@ -134,5 +134,33 @@ Speed: the two cameras of a stereo rig go through DISK in one pass and LightGlue
 prints the time per frame of every stage. `JOBS=4` runs four sequences at a time, each with its own log
 (`logs/<dataset>_disk_<sequence>.log`); the latency and utilization numbers of such a run are of a shared machine.
 
+## Kosha recordings (`--dataset kosha`, branch `kosha-version-c1`)
+
+```bash
+FRONTEND=disk RUN_NAME=kosha_disk_test EXTRA="--max-frames 600" bash scripts/run_benchmark.sh kosha   # 20 s
+FRONTEND=disk RUN_NAME=kosha_disk1 bash scripts/run_benchmark.sh kosha                               # segment seg0
+FRONTEND=klt  RUN_NAME=kosha_klt1  bash scripts/run_benchmark.sh kosha                               # OpenVINS's KLT
+SEQUENCES="seg1 seg2" FRONTEND=disk RUN_NAME=kosha_disk1 bash scripts/run_benchmark.sh kosha         # other segments
+```
+
+A session is `$KOSHA_ROOT/<session>/{video,spans,vio}` (default `/workspace/prateeth/kosha-v1-data`, the first
+session there, or `KOSHA_SESSION=<id>`). `kosha_openvins/kosha.py` reads it directly: `video/left.mp4` and
+`right.mp4` are the rectified stereo pair (1920 x 1200, 30 fps), decoded with ffmpeg to grayscale images of
+`KOSHA_WIDTH` (default 720 x 450, the size the existing VIO ran at) with the timestamps of `frame_ts.json`; the IMU
+is `imu.json.gz` (gyroscope converted from deg/s). The cameras are pinhole without distortion (`calib.json` left/right
+`K`, `P`, scaled), the IMU noise is the one of `calib.json`, the camera-IMU transform is `rectify_source.T_cam0_imu`
+turned by the rectification `left.R`, and the time offset starts at `imu_sync.json` `imu_time_offset_ms`; OpenVINS
+refines extrinsics and time offset online, as in every run here.
+
+A sequence is one segment of the existing VIO (`seg0`, ... from `spans/covered.json`), starting `KOSHA_LEAD_S`
+(default 5) seconds before it so the filter can initialize. The configuration is `config/tum_vi` with
+`use_stereo: true`, no mask, `track_frequency: 31` (all 30 Hz images). With `FRONTEND=disk` the front end runs in
+stereo as on EuRoC and TUM-VI.
+
+The metrics and the trajectory plot compare with `/vio/pose` of `vio/0000.mcap`, the trajectory of the existing VIO
+(OpenVINS with KLT) in that segment. That is another estimate, not a ground truth: the numbers say how far the two
+runs are apart, not which one is right. Besides the usual files, `performance.csv` has frames per second, CPU cores
+in use and GPU utilization of the front end and of OpenVINS.
+
 Results go to `<run-name>/<dataset>/<sequence>/disk/`, with the same files plus `tracks/`, `tracks.json` and
 `frame_stats.csv`; `latency.csv` has the front-end stages (with GPU utilization) and OpenVINS's stages.

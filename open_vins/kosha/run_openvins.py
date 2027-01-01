@@ -12,6 +12,8 @@ compare the trajectory with the ground truth.
     python run_openvins.py --dataset euroc MH_01_easy    one of them
     python run_openvins.py --dataset tumvi               TUM-VI: every corridor / room bag that is there
     python run_openvins.py --dataset tumvi --frontend disk       DISK + LightGlue tracks on TUM-VI (stereo, masks)
+    python run_openvins.py --dataset kosha seg0 --frontend disk  a Kosha recording (rectified stereo video + IMU):
+                                                         one segment of its existing VIO, compared with that VIO
 
     reads   $LAMARIA_ROOT/<tag>/{cam0,cam1,imu0,calibration.json,gt/pose_gt.txt}
             (default /workspace/prateeth/lamaria/data/training)
@@ -20,6 +22,9 @@ compare the trajectory with the ground truth.
             configuration OpenVINS ships for EuRoC (config/euroc_mav), unchanged.
     tumvi:  $TUMVI_BAGS/dataset-<sequence>_512_16.bag (default /workspace/prateeth/tum-vi-v1-data), read into
             $DATA_CACHE/tumvi when a run needs it; configuration config/tum_vi of OpenVINS, unchanged.
+    kosha:  $KOSHA_ROOT/<session>/{video,spans,vio} (default /workspace/prateeth/kosha-v1-data, the first session
+            or $KOSHA_SESSION); a segment is decoded into $DATA_CACHE/kosha (kosha_openvins/kosha.py). The
+            reference of the metrics is the trajectory of the existing VIO (vio/0000.mcap), not a ground truth.
 
 OpenVINS (ov_core, ov_init, ov_msckf) is built without ROS and is not changed:
 its own KLT tracker, initializer and MSCKF run. kosha_serial_msckf feeds it
@@ -75,7 +80,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("tags", nargs="*", metavar="SEQUENCE",
                    help=f"default: {' '.join(LAMARIA_SEQUENCES)} (lamaria), MH_01_easy ... MH_05_difficult (euroc), "
                         "the corridor and room bags that are there (tumvi)")
-    p.add_argument("--dataset", choices=["lamaria", "euroc", "tumvi"], default="lamaria")
+    p.add_argument("--dataset", choices=["lamaria", "euroc", "tumvi", "kosha"], default="lamaria")
     p.add_argument("--data-root", default=os.environ.get("LAMARIA_ROOT", DEFAULT_LAMARIA_ROOT))
     p.add_argument("--output-root", default=os.environ.get("OUTPUT_ROOT", DEFAULT_OUTPUT_ROOT))
     p.add_argument("--run-name", default=None,
@@ -114,8 +119,8 @@ def parse_args() -> argparse.Namespace:
                         "the initializer does not succeed")
     g.add_argument("--cameras", type=int, choices=[1, 2], default=2,
                    help="2: both cameras, each tracked on its own (binocular); 1: cam0 only")
-    g.add_argument("--imu-noise", choices=["openvins", "kosha", "datasheet"], default="openvins",
-                   help="openvins: the noise OpenVINS ships for a hand-held consumer IMU "
+    g.add_argument("--imu-noise", choices=["openvins", "kosha", "datasheet"], default=None,
+                   help="default: openvins, and datasheet (the values of calib.json) for --dataset kosha. openvins: the noise OpenVINS ships for a hand-held consumer IMU "
                         "(config/tum_vi/kalibr_imu_chain.yaml); kosha: the model of Basalt-VIO-Kosha; "
                         "datasheet: the densities of the calibration file")
     g.add_argument("--imu-noise-scale", type=float, default=1.0)
@@ -124,10 +129,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--list", action="store_true", help="print the sequences this call would run and stop")
     args = p.parse_args()
     if not args.tags:
-        from kosha_openvins import euroc, tumvi
-        args.tags = list({"lamaria": LAMARIA_SEQUENCES, "euroc": euroc.SEQUENCES, "tumvi": tumvi.available()}[args.dataset])
+        from kosha_openvins import euroc, kosha, tumvi
+        args.tags = list({"lamaria": LAMARIA_SEQUENCES, "euroc": euroc.SEQUENCES, "tumvi": tumvi.available(),
+                          "kosha": kosha.default_tags()}[args.dataset])
         if not args.tags:
             p.error(f"no TUM-VI bag (dataset-<sequence>_512_16.bag) in {tumvi.bag_path('x').parent}")
+    if args.imu_noise is None:
+        args.imu_noise = "datasheet" if args.dataset == "kosha" else "openvins"
     if args.list:
         print(" ".join(args.tags))
         sys.exit(0)
@@ -235,6 +243,8 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
         )
 
     gt_sensor = args.gt_sensor
+    if gt_sensor == "auto" and args.dataset == "kosha":
+        gt_sensor = "imu"  # /vio/pose of the existing VIO is the pose of the IMU
     if gt_sensor == "auto" and rig is None:
         # EuRoC: the ground truth is the pose of the IMU (body) frame; TUM-VI bags: of the motion-capture marker
         gt_sensor = "marker" if args.dataset == "tumvi" else "imu"
@@ -266,7 +276,8 @@ def evaluate_run(args, rig, gt_path, out_dir: Path, num_frames: int, dataset) ->
     ate = result.metrics["ATE"]
     plot_trajectories(
         str(out_dir / "trajectory_plot.png"), result.est_aligned[e_sel], gt.pos[g_sel],
-        title=(f"OpenVINS vs ground truth ({args.align} aligned)  -  "
+        title=(("OpenVINS vs the existing VIO" if args.dataset == "kosha" else "OpenVINS vs ground truth")
+               + f" ({args.align} aligned)  -  "
                f"ATE rmse {ate['rmse']:.3f} m, median {ate['median']:.3f} m"),
     )
     out.update({"metrics": result.metrics, "gt_sensor": gt_sensor, "alignment": args.align,
@@ -279,7 +290,8 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
     """One sequence. Returns False when OpenVINS did not finish it (what it wrote is still evaluated)."""
     from kosha_openvins import reports
     from kosha_openvins.calibration import imu_noise, load_rig
-    from kosha_openvins.config import LAMARIA_SETTINGS, copy_openvins_config, read_timing, write_openvins_config
+    from kosha_openvins.config import (KOSHA_SETTINGS, LAMARIA_SETTINGS, copy_openvins_config, read_timing,
+                                       write_openvins_config)
     from kosha_openvins.dataset import EurocDataset
 
     if args.dataset == "euroc":
@@ -291,6 +303,11 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
         from kosha_openvins import tumvi
         seq = tumvi.ensure(tag, args.max_frames)
         calib = None  # the calibration is in OpenVINS's config/tum_vi
+        gt_path = Path(args.gt) if args.gt else (seq / "gt" / "pose_gt.txt")
+    elif args.dataset == "kosha":
+        from kosha_openvins import kosha
+        seq = kosha.ensure(tag, args.max_frames)  # rectified pinhole pair, in the layout of a LaMAria sequence
+        calib = seq / "calibration.json"
         gt_path = Path(args.gt) if args.gt else (seq / "gt" / "pose_gt.txt")
     else:
         seq = Path(args.data_root) / tag
@@ -355,10 +372,17 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
         print(f"OpenVINS configuration: {config} (config/{shipped} as OpenVINS ships it{extra}); start: {args.init}")
     else:
         noise = imu_noise(rig, args.imu_noise, args.imu_noise_scale)
+        settings, timeshift = LAMARIA_SETTINGS, 0.0
+        if args.dataset == "kosha":
+            settings = KOSHA_SETTINGS
+            timeshift = float(json.loads(calib.read_text())["kosha"]["timeshift_cam_imu_s"])
+            print(f"camera-IMU time offset (start value, estimated online): {1000.0 * timeshift:.3f} ms; "
+                  f"stereo baseline {100.0 * rig.baseline():.2f} cm")
         config = write_openvins_config(out_dir / "config", rig, noise, cameras, round(imu_rate),
-                                       out_dir / "timing.txt", args.overrides, args.init)
+                                       out_dir / "timing.txt", args.overrides, args.init, settings=settings,
+                                       timeshift_cam_imu=timeshift)
         print(f"OpenVINS configuration: {config} (config/tum_vi/estimator_config.yaml with: "
-              + ", ".join(f"{k}={v[0]}" for k, v in LAMARIA_SETTINGS.items()) + extra + f"); start: {args.init}")
+              + ", ".join(f"{k}={v[0]}" for k, v in settings.items()) + extra + f"); start: {args.init}")
         print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope {noise['gyro_noise']:.2e}, "
               f"accelerometer {noise['accel_noise']:.2e}, bias random walks {noise['gyro_walk']:.2e} / "
               f"{noise['accel_walk']:.2e}")
@@ -367,7 +391,7 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
     front, tracks_dir = {}, None
     if args.frontend == "disk":
         from kosha_openvins.disk_tracks import run_frontend
-        front_rig, stereo = rig, False
+        front_rig, stereo = rig, args.dataset == "kosha"  # kosha: a rectified stereo pair (use_stereo: true)
         if rig is None:
             # the calibration and the camera use (stereo) of the OpenVINS configuration of this run
             from kosha_openvins.cameras import rig_from_kalibr
@@ -401,6 +425,25 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
                                  est["wall_s"], front.get("utilization"), est["utilization"],
                                  info["machine"]["cpu_count"])
     reports.print_latency(rows)
+
+    # --- speed and the cores / GPU in use, per phase ---------------------------------
+    with open(out_dir / "performance.csv", "w") as f:
+        f.write("phase,frames,wall_s,frames_per_s,cpu_cores_mean,cpu_cores_max,cpu_cores_available,"
+                "gpu_util_mean_percent,gpu_util_max_percent,gpu_mem_max_mb\n")
+        phases = [("OpenVINS (C++, CPU)", est["wall_s"], est["utilization"])]
+        if front:
+            phases.insert(0, ("front end DISK + LightGlue (Python, GPU)", front["wall_s"], front["utilization"]))
+        for name, wall, use in phases:
+            cell = lambda v, digits=2: "" if v is None else f"{v:.{digits}f}"
+            fps = num_frames / wall if wall > 0 else None
+            f.write(",".join([name, str(num_frames), cell(wall, 1), cell(fps), cell(use.get("cpu_cores_mean")),
+                              cell(use.get("cpu_cores_max")), str(info["machine"]["cpu_count"] or ""),
+                              cell(use.get("gpu_util_mean"), 0), cell(use.get("gpu_util_max"), 0),
+                              cell(use.get("gpu_mem_max_mb"), 0)]) + "\n")
+            print(f"{name}: {cell(fps)} frames/s, {cell(use.get('cpu_cores_mean'))} CPU cores "
+                  f"(max {cell(use.get('cpu_cores_max'))}) of {info['machine']['cpu_count']}"
+                  + (f", GPU {cell(use.get('gpu_util_mean'), 0)} % (max {cell(use.get('gpu_util_max'), 0)} %), "
+                     f"{cell(use.get('gpu_mem_max_mb'), 0)} MB" if use.get("gpu_util_mean") is not None else ""))
 
     estimate = out_dir / "estimate.txt"
     if not estimate.is_file() or sum(1 for line in open(estimate) if not line.startswith("#")) < 2:
