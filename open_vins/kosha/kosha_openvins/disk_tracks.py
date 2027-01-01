@@ -110,14 +110,19 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
         frontends = [LearnedFrontend(_single_camera(rig, cam), cfg, args.device) for cam in range(cameras)]
     preprocessor = ImagePreprocessor(pre_cfg)
     device = frontends[0].device
-    description = ("Efficient LoFTR (Hugging Face): matches of consecutive images carry the tracks, optical flow "
-                   "refines them, new tracks on corners of empty grid cells, no outlier rejection"
-                   + ("; cam0 tracked, cam1 positions from dense stereo (SGBM)" if stereo
-                      else f"; {cameras} camera(s), each tracked on its own")) if eloftr else ("DISK + LightGlue" + ((" + RANSAC" if cfg.outlier_method == "ransac" else " + MAGSAC++") if cfg.magsac
-                      else " (no outlier rejection)")
-                   + (f", unmatched tracks followed by optical flow for up to {cfg.klt_max_age} frames"
-                      if cfg.klt_fallback else "") + (f"; cam0 tracked, its tracks matched into cam1 (LightGlue, epipolar check)" if stereo
-                      else f"; {cameras} camera(s), each tracked on its own")))
+    if eloftr:
+        description = ("Efficient LoFTR (Hugging Face): matches of consecutive images carry the tracks, optical flow "
+                       "refines them, new tracks on corners of empty grid cells, no outlier rejection"
+                       + ("; cam0 tracked, cam1 positions from dense stereo (SGBM)" if stereo
+                          else f"; {cameras} camera(s), each tracked on its own"))
+    else:
+        description = ("DISK + LightGlue"
+                       + ((" + RANSAC" if cfg.outlier_method == "ransac" else " + MAGSAC++") if cfg.magsac
+                          else " (no outlier rejection)")
+                       + (f", unmatched tracks followed by optical flow for up to {cfg.klt_max_age} frames"
+                          if cfg.klt_fallback else "")
+                       + ("; cam0 tracked, its tracks matched into cam1 (LightGlue, epipolar check)" if stereo
+                          else f"; {cameras} camera(s), each tracked on its own"))
     print(f"front end: {description}")
     print(f"device: {device}, frames: {num_frames}, preprocessing: "
           + ("CLAHE -> bilateral -> unsharp mask" if pre_cfg.enable else "off"))
