@@ -83,6 +83,7 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
 
     torch.backends.cudnn.benchmark = True  # the images of a run have one size
     cfg = FrontendConfig(max_detections=args.max_detections, grid_size=args.grid_size, magsac=args.magsac,
+                         outlier_method="ransac" if getattr(args, "ransac", False) else "magsac",
                          lg_mixed_precision=not args.fp32_matcher)
     pre_cfg = PreprocessConfig(enable=not args.no_preprocess)
     stereo = stereo and cameras == 2
@@ -92,7 +93,8 @@ def run_frontend(args, dataset, rig, cameras: int, num_frames: int, out_dir: Pat
         frontends = [LearnedFrontend(_single_camera(rig, cam), cfg, args.device) for cam in range(cameras)]
     preprocessor = ImagePreprocessor(pre_cfg)
     device = frontends[0].device
-    description = ("DISK + LightGlue" + (" + MAGSAC++" if cfg.magsac else " (no outlier rejection)")
+    description = ("DISK + LightGlue" + ((" + RANSAC" if cfg.outlier_method == "ransac" else " + MAGSAC++") if cfg.magsac
+                      else " (no outlier rejection)")
                    + (f", unmatched tracks followed by optical flow for up to {cfg.klt_max_age} frames"
                       if cfg.klt_fallback else "") + (f"; cam0 tracked, its tracks matched into cam1 (LightGlue, epipolar check)" if stereo
                       else f"; {cameras} camera(s), each tracked on its own"))

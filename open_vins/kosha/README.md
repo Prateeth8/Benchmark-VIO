@@ -117,6 +117,9 @@ every frame an essential matrix is fitted to the LightGlue matches and the optic
 together (OpenCV `USAC_MAGSAC`, 1.5 px, relaxed on sudden motion) and the tracks that do not fit it end. Results go
 to `<sequence>/disk_magsac/`.
 
+`FRONTEND=disk_ransac` (custom3) is that check with plain RANSAC (OpenCV `cv2.RANSAC`) in place of MAGSAC++: the same
+essential-matrix model, threshold, confidence and iteration limit. Results go to `<sequence>/disk_ransac/`.
+
 ```bash```
 
 The tracker is the only part that changes. The front end of Basalt-VIO-Kosha (`kosha_openvins/frontend.py`: DISK

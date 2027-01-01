@@ -68,6 +68,7 @@ class FrontendConfig:
 
     # MAGSAC++ (temporal verification)
     magsac: bool = True  # False: no outlier rejection (variant "DISK")
+    outlier_method: str = "magsac"  # magsac (MAGSAC++) or ransac (plain RANSAC); same model, threshold, iterations
     magsac_px_threshold: float = 1.5
     magsac_confidence: float = 0.999
     magsac_max_iters: int = 500  # bounds the worst case (low inlier ratio)
@@ -223,7 +224,10 @@ class LearnedFrontend:
         # all cam0 detections of the last frame: (keypoints, descriptors, size)
         self._last_feats = None
         # Wall time per stage [s], summed over all frames.
-        self.timings = {"detect": 0.0, "temporal_match": 0.0, "magsac": 0.0,
+        if self.cfg.outlier_method not in ("magsac", "ransac"):
+            raise ValueError(f"unknown outlier method {self.cfg.outlier_method!r}")
+        self._outlier_key = self.cfg.outlier_method  # name of the stage in the latency table
+        self.timings = {"detect": 0.0, "temporal_match": 0.0, self._outlier_key: 0.0,
                         "stereo_match": 0.0}
         if self.cfg.klt_fallback:
             self.timings["klt"] = 0.0
@@ -339,7 +343,7 @@ class LearnedFrontend:
                 xa,
                 xb,
                 cameraMatrix=np.eye(3),
-                method=cv2.USAC_MAGSAC,
+                method=cv2.RANSAC if cfg.outlier_method == "ransac" else cv2.USAC_MAGSAC,
                 prob=cfg.magsac_confidence,
                 threshold=threshold_px / self.focal[0],
                 maxIters=cfg.magsac_max_iters,
@@ -492,7 +496,7 @@ class LearnedFrontend:
                     np.concatenate([k0_np[ci], kp]),
                     thr,
                 )
-                self.timings["magsac"] += time.perf_counter() - t0
+                self.timings[self._outlier_key] += time.perf_counter() - t0
                 inl_m, inl_k = inl[: pi.size], inl[pi.size:]
                 ids0[ci[inl_m]] = prev.ids[pi[inl_m]]
                 birth0[ci[inl_m]] = prev.birth[pi[inl_m]]

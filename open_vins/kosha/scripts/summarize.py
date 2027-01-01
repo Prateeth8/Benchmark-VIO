@@ -16,8 +16,8 @@ import json
 import sys
 from pathlib import Path
 
-FRONTENDS = ["baseline", "disk", "disk_magsac"]
-LETTER = {"baseline": "a", "disk": "b", "disk_magsac": "c"}
+FRONTENDS = ["baseline", "disk", "disk_magsac", "disk_ransac"]
+LETTER = {"baseline": "a", "disk": "b", "disk_magsac": "c", "disk_ransac": "d"}
 METRICS = [("ATE", "m"), ("RTE", "m"), ("APE_rotation", "deg"), ("RRE", "deg")]
 
 
@@ -101,7 +101,8 @@ def main() -> None:
 
     def label(r):
         return {"baseline": "a) OpenVINS baseline", "disk": "b) OpenVINS + DISK + LightGlue",
-                "disk_magsac": "c) OpenVINS + DISK + LightGlue + MAGSAC++"}.get(r["frontend"], r["frontend"])
+                "disk_magsac": "c) OpenVINS + DISK + LightGlue + MAGSAC++",
+                "disk_ransac": "d) OpenVINS + DISK + LightGlue + RANSAC"}.get(r["frontend"], r["frontend"])
 
     text = [f"# OpenVINS benchmark: {root.name}", ""]
     text += ["## Trajectory errors (rmse / mean / median)", ""]
