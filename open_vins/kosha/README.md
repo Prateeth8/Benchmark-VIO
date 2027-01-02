@@ -184,3 +184,24 @@ in use and GPU utilization of the front end and of OpenVINS.
 
 Results go to `<run-name>/<dataset>/<sequence>/disk/`, with the same files plus `tracks.json` and
 `frame_stats.csv`; `latency.csv` has the front-end stages (with GPU utilization) and OpenVINS's stages.
+
+## Monado SLAM datasets (`--dataset monado`)
+
+Valve Index sequences of `collabora/monado-slam-datasets` (Hugging Face), downloaded to
+`/workspace/prateeth/monado-slam-datasets` (`MONADO_ROOT`): fisheye stereo 960 x 960 at 54 Hz, IMU at 1000 Hz,
+ground truth from the lighthouse tracking (pose of the IMU, on the IMU clock).
+
+```bash
+FRONTEND=disk SEQUENCES="MIO09" RUN_NAME=monado_disk_test bash scripts/run_benchmark.sh monado   # one short sequence
+FRONTEND=disk RUN_NAME=monado_disk1 bash scripts/run_benchmark.sh monado                         # MIO09, MIO10, MIO11
+FRONTEND=disk SEQUENCES="MIO01 MIO02 MIO05" RUN_NAME=monado_disk2 bash scripts/run_benchmark.sh monado
+RUN_NAME=monado_base1 bash scripts/run_benchmark.sh monado                                       # OpenVINS's KLT tracker
+```
+
+* A sequence is the stem of its zip or the code in front (`MIO09`). It is unpacked once to
+  `$DATA_CACHE/monado/<sequence>/mav0` (default `/root/openvins/data`; a long sequence is several GB).
+* Calibration: `extras/calibration.json` of the dataset (two kb4 cameras) written as a Kalibr file with the
+  equidistant model; estimator settings of `config/tum_vi` with `use_stereo true`, `use_mask false`,
+  `gravity_mag 9.81`, `track_frequency 55` (`kosha_openvins/monado.py`). IMU noise: `--imu-noise openvins`
+  (default) or `datasheet` (the values of the calibration file).
+* Not run: the calibration recordings (`MIC*`) and `MIPB08`, which is an archive split into parts.

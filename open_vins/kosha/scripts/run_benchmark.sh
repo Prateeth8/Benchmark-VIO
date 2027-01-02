@@ -5,6 +5,8 @@
 #   bash scripts/run_benchmark.sh lamaria    R_01_easy and R_03_easy, complete, against the ground truth
 #   bash scripts/run_benchmark.sh euroc      EuRoC machine hall MH_01 ... MH_05 (unpacked from machine_hall.zip)
 #   bash scripts/run_benchmark.sh tumvi      TUM-VI: the corridor and room bags that are there
+#   bash scripts/run_benchmark.sh monado     Monado SLAM datasets (Valve Index): the three short MIO sequences
+#                                            (SEQUENCES="MIO01 MIO02 ..." for others), unpacked from their zips
 #   bash scripts/run_benchmark.sh kosha      a Kosha recording: segment seg0 of its existing VIO (SEQUENCES="seg0 seg1")
 #
 #   SEQUENCES="R_01_easy" bash scripts/run_benchmark.sh lamaria     chosen sequences
@@ -151,7 +153,7 @@ PYEOF
 
 case "$STAGE" in
   smoke) preflight; smoke ;;
-  lamaria|euroc|tumvi|kosha)
+  lamaria|euroc|tumvi|kosha|monado)
     DATASET="$STAGE"
     preflight
     status=0
@@ -159,5 +161,5 @@ case "$STAGE" in
     echo
     "$PYTHON" scripts/summarize.py "$OUTPUT_ROOT/$NAME" || true
     [ "$status" -eq 0 ] || fail "a sequence did not finish (logs: $OUTPUT_ROOT/$NAME/logs/)" ;;
-  *) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

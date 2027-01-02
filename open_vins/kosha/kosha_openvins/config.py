@@ -106,15 +106,19 @@ def write_openvins_config(folder: Path, rig, noise: Dict[str, float], num_camera
 
     out = ["%YAML:1.0\n\n"]
     for cam in range(num_cameras):
-        fx, fy, cx, cy = rig.K[cam]
-        w, h = rig.size[cam]
+        if hasattr(rig, "cameras"):  # cameras.CameraRig: a distorted camera (Monado: kb4 = equidistant)
+            c = rig.cameras[cam]
+            (fx, fy, cx, cy), dist, w, h = c.params[:4], c.params[4:8], c.width, c.height
+            model = "equidistant" if c.model == "FISHEYE_EQUIDISTANT" else "radtan"
+        else:  # calibration.PinholeRig: undistorted images
+            (fx, fy, cx, cy), dist, (w, h), model = rig.K[cam], (0.0, 0.0, 0.0, 0.0), rig.size[cam], "radtan"
         overlaps = ", ".join(str(c) for c in range(num_cameras) if c != cam)
         out.append(
             f"cam{cam}:\n  T_imu_cam:\n" + _matrix(rig.T_imu_cam[cam])
             + f"  cam_overlaps: [{overlaps}]\n"
             + "  camera_model: pinhole\n"
-            + "  distortion_coeffs: [0.0, 0.0, 0.0, 0.0]\n"
-            + "  distortion_model: radtan\n"
+            + "  distortion_coeffs: [" + ", ".join(_number(v) for v in dist) + "]\n"
+            + f"  distortion_model: {model}\n"
             + f"  intrinsics: [{_number(fx)}, {_number(fy)}, {_number(cx)}, {_number(cy)}]\n"
             + f"  resolution: [{int(w)}, {int(h)}]\n"
             + f"  rostopic: /cam{cam}/image_raw\n"

@@ -15,6 +15,7 @@ compare the trajectory with the ground truth.
     python run_openvins.py --dataset euroc MH_01_easy    one of them
     python run_openvins.py --dataset tumvi               TUM-VI: every corridor / room bag that is there
     python run_openvins.py --dataset tumvi --frontend disk       DISK + LightGlue tracks on TUM-VI (stereo, masks)
+    python run_openvins.py --dataset monado MIO09 --frontend disk   Monado SLAM dataset (Valve Index, fisheye stereo)
     python run_openvins.py --dataset kosha seg0 --frontend disk  a Kosha recording (rectified stereo video + IMU):
                                                          one segment of its existing VIO, compared with that VIO
 
@@ -86,7 +87,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("tags", nargs="*", metavar="SEQUENCE",
                    help=f"default: {' '.join(LAMARIA_SEQUENCES)} (lamaria), MH_01_easy ... MH_05_difficult (euroc), "
                         "the corridor and room bags that are there (tumvi)")
-    p.add_argument("--dataset", choices=["lamaria", "euroc", "tumvi", "kosha"], default="lamaria")
+    p.add_argument("--dataset", choices=["lamaria", "euroc", "tumvi", "kosha", "monado"], default="lamaria")
     p.add_argument("--data-root", default=os.environ.get("LAMARIA_ROOT", DEFAULT_LAMARIA_ROOT))
     p.add_argument("--output-root", default=os.environ.get("OUTPUT_ROOT", DEFAULT_OUTPUT_ROOT))
     p.add_argument("--run-name", default=None,
@@ -135,9 +136,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--list", action="store_true", help="print the sequences this call would run and stop")
     args = p.parse_args()
     if not args.tags:
-        from kosha_openvins import euroc, kosha, tumvi
-        args.tags = list({"lamaria": LAMARIA_SEQUENCES, "euroc": euroc.SEQUENCES, "tumvi": tumvi.available(),
-                          "kosha": kosha.default_tags()}[args.dataset])
+        from kosha_openvins import euroc, kosha, monado, tumvi
+        args.tags = list({"lamaria": lambda: LAMARIA_SEQUENCES, "euroc": lambda: euroc.SEQUENCES,
+                          "tumvi": tumvi.available, "kosha": kosha.default_tags,
+                          "monado": monado.default_tags}[args.dataset]())
+        if not args.tags and args.dataset == "monado":
+            p.error(f"no Monado sequence zip under {monado.root()}")
         if not args.tags:
             p.error(f"no TUM-VI bag (dataset-<sequence>_512_16.bag) in {tumvi.bag_path('x').parent}")
     args.ransac = args.frontend == "disk_ransac"  # custom3: the same check with plain RANSAC
@@ -322,6 +326,11 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
         seq = tumvi.ensure(tag, args.max_frames)
         calib = None  # the calibration is in OpenVINS's config/tum_vi
         gt_path = Path(args.gt) if args.gt else (seq / "gt" / "pose_gt.txt")
+    elif args.dataset == "monado":
+        from kosha_openvins import monado
+        seq = monado.ensure(tag, args.max_frames)
+        calib = None  # fisheye cameras: extras/calibration.json of the dataset, written as a Kalibr file below
+        gt_path = Path(args.gt) if args.gt else monado.gt_file(seq)
     elif args.dataset == "kosha":
         from kosha_openvins import kosha
         seq = kosha.ensure(tag, args.max_frames)  # rectified pinhole pair, in the layout of a LaMAria sequence
@@ -385,7 +394,19 @@ def run_sequence(args: argparse.Namespace, tag: str) -> bool:
 
     # --- configuration ------------------------------------------------------------
     extra = (", " + ", ".join(f"{k}={v}" for k, v in args.overrides.items())) if args.overrides else ""
-    if rig is None:
+    if args.dataset == "monado":
+        m_rig, m_noise, m_path = monado.load_calibration()
+        noise = imu_noise(monado.noise_source(m_noise, m_path), args.imu_noise, args.imu_noise_scale)
+        print(f"calibration: {m_path}: {monado.describe(m_rig)}")
+        print(monado.check_imu(dataset.gyro, dataset.accel))
+        config = write_openvins_config(out_dir / "config", m_rig, noise, cameras, round(imu_rate),
+                                       out_dir / "timing.txt", args.overrides, args.init, settings=monado.SETTINGS)
+        print(f"OpenVINS configuration: {config} (config/tum_vi/estimator_config.yaml with: "
+              + ", ".join(f"{k}={v[0]}" for k, v in monado.SETTINGS.items()) + extra + f"); start: {args.init}")
+        print(f"IMU noise model ({args.imu_noise}, x{args.imu_noise_scale:g}): gyroscope {noise['gyro_noise']:.2e}, "
+              f"accelerometer {noise['accel_noise']:.2e}, bias random walks {noise['gyro_walk']:.2e} / "
+              f"{noise['accel_walk']:.2e}")
+    elif rig is None:
         shipped = {"euroc": "euroc_mav", "tumvi": "tum_vi"}[args.dataset]
         config = copy_openvins_config(out_dir / "config", shipped, cameras, out_dir / "timing.txt",
                                       args.overrides, args.init)
