@@ -30,8 +30,8 @@ from types import SimpleNamespace
 import numpy as np
 
 MARKER = "prepared.txt"
-# run when no sequence is named: the three short ones
-DEFAULT = ["MIO09_short_1_updown", "MIO10_short_2_panorama", "MIO11_short_3_backandforth"]
+# run when no sequence is named: 28 s, 76 s and 87 s (MIO09 ... MIO11, "short", are 3 to 11 s: too short to evaluate)
+DEFAULT = ["MIO08_mapping_hard", "MIO07_mapping_easy", "MIO02_hand_puncher_2"]
 
 # key -> (value, reason), on top of config/tum_vi/estimator_config.yaml (config.write_openvins_config)
 SETTINGS = {
@@ -39,6 +39,11 @@ SETTINGS = {
     "use_mask": ("false", "the masks of the TUM-VI fisheye images do not apply"),
     "gravity_mag": ("9.81", "the template has the value of the TUM-VI site"),
     "track_frequency": ("55.0", "every image of the 54 Hz cameras is used (the template has 21 for 20 Hz images)"),
+    # The headset moves from the first image on, so OpenVINS starts with its dynamic initializer. With the template's
+    # limits (0.05 s, 50 iterations) its optimization stops before it converges ("opt failed: Maximum solver time
+    # reached" on every attempt: about 500 features in the window), and a stop at a limit counts as a failure.
+    "init_dyn_mle_max_time": ("1.0", "the dynamic initializer needs more than the template's 0.05 s here"),
+    "init_dyn_mle_max_iter": ("200", "and more than the template's 50 iterations"),
 }
 
 

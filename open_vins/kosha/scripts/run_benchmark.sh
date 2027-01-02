@@ -5,7 +5,7 @@
 #   bash scripts/run_benchmark.sh lamaria    R_01_easy and R_03_easy, complete, against the ground truth
 #   bash scripts/run_benchmark.sh euroc      EuRoC machine hall MH_01 ... MH_05 (unpacked from machine_hall.zip)
 #   bash scripts/run_benchmark.sh tumvi      TUM-VI: the corridor and room bags that are there
-#   bash scripts/run_benchmark.sh monado     Monado SLAM datasets (Valve Index): the three short MIO sequences
+#   bash scripts/run_benchmark.sh monado     Monado SLAM datasets (Valve Index): MIO08, MIO07, MIO02
 #                                            (SEQUENCES="MIO01 MIO02 ..." for others), unpacked from their zips
 #   bash scripts/run_benchmark.sh kosha      a Kosha recording: segment seg0 of its existing VIO (SEQUENCES="seg0 seg1")
 #
